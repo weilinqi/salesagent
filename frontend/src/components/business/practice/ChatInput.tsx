@@ -38,10 +38,18 @@ const ChatInput = ({
     audioLevel
   } = useAudioRecorder()
 
+  const resetHeight = () => {
+    const textarea = inputRef.current
+    if (textarea) textarea.style.height = 'auto'
+  }
+
   const handleSend = () => {
     if (!message.trim() || isDisabled || isSending) return
+    // 发送时如果 AI 还在说话，先停掉，避免新回复和旧语音叠在一起
+    if (isPlayingAudio) onStopPlayback?.()
     onSendMessage(message.trim())
     setMessage('')
+    resetHeight()
     inputRef.current?.focus()
   }
 
@@ -54,11 +62,11 @@ const ChatInput = ({
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setMessage(e.target.value)
-    // Auto-resize textarea
+    // 自动增高，但最多 96px（约 3 行），再多就在框内滚动，避免把整个输入区撑开
     const textarea = inputRef.current
     if (textarea) {
       textarea.style.height = 'auto'
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 120)}px`
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 96)}px`
     }
   }
 
@@ -144,20 +152,8 @@ const ChatInput = ({
             </div>
           )}
 
-          {/* Stop playback button when AI is speaking */}
-          {isPlayingAudio && (
-            <div className="absolute right-16 bottom-2">
-              <button
-                onClick={onStopPlayback}
-                className="flex items-center gap-1 px-2 py-1 bg-red-100 text-red-600 rounded-full text-xs hover:bg-red-200"
-              >
-                <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
-                  <rect x="6" y="6" width="12" height="12" />
-                </svg>
-                停止播放
-              </button>
-            </div>
-          )}
+          {/* 停止播放按钮已移除：它会和右侧的麦克风/发送按钮重叠，
+              而且按麦克风时本来就会自动打断播放，功能重复。 */}
 
           {/* Action buttons */}
           <div className="absolute right-2 bottom-2 flex items-center gap-2">
