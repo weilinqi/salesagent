@@ -277,13 +277,15 @@ const PracticePage = () => {
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => navigate('/customers')}
-                    className="rounded-lg bg-cyan-500 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-cyan-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700"
-                  >
-                    客户列表
-                  </button>
+                  {trainingMode === 'follow_up' && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/customers')}
+                      className="rounded-lg bg-cyan-500 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-cyan-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700"
+                    >
+                      客户列表
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowVoiceSelector(true)}
