@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import customerTableApi from '../../api/customerTables'
@@ -132,6 +132,12 @@ export default function CustomerManagementPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const utilityRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map())
+  const dataRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map())
+  const utilityTableRef = useRef<HTMLTableElement>(null)
+  const dataTableRef = useRef<HTMLTableElement>(null)
+  const utilityHeaderRef = useRef<HTMLTableRowElement>(null)
+  const dataHeaderRef = useRef<HTMLTableRowElement>(null)
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set())
   const [bulkAction, setBulkAction] = useState<'confirm' | 'delete' | null>(null)
   const [isSelectionMode, setIsSelectionMode] = useState(false)
@@ -415,6 +421,40 @@ export default function CustomerManagementPage() {
     [detail?.total],
   )
 
+  useLayoutEffect(() => {
+    const rows = detail?.rows || []
+    const syncRowHeights = () => {
+      rows.forEach(row => {
+        const dataRow = dataRowRefs.current.get(row.id)
+        const utilityRow = utilityRowRefs.current.get(row.id)
+        if (dataRow && utilityRow) {
+          utilityRow.style.height = `${dataRow.getBoundingClientRect().height}px`
+        }
+      })
+
+      if (utilityHeaderRef.current && dataHeaderRef.current) {
+        utilityHeaderRef.current.style.height = `${dataHeaderRef.current.getBoundingClientRect().height}px`
+      }
+
+      if (utilityTableRef.current && dataTableRef.current) {
+        utilityTableRef.current.style.height = 'auto'
+        utilityTableRef.current.style.height = `${dataTableRef.current.getBoundingClientRect().height}px`
+      }
+    }
+
+    syncRowHeights()
+    if (typeof ResizeObserver === 'undefined') return
+
+    const observer = new ResizeObserver(syncRowHeights)
+    dataRowRefs.current.forEach(node => observer.observe(node))
+    if (dataTableRef.current) observer.observe(dataTableRef.current)
+    window.addEventListener('resize', syncRowHeights)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', syncRowHeights)
+    }
+  }, [detail?.rows, isSelectionMode])
+
   const selectedSummary = tables.find(table => table.id === selectedId)
 
   return (
@@ -619,139 +659,145 @@ export default function CustomerManagementPage() {
                   )}
                 </div>
 
-                <div className={`relative overflow-x-auto ${tableLoading ? 'opacity-60' : ''}`}>
+                <div className={`relative ${tableLoading ? 'opacity-60' : ''}`}>
                   {tableLoading && (
-                    <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/40">
+                    <div className="absolute inset-0 z-40 flex items-center justify-center bg-white/50">
                       <span className="rounded-full bg-white px-4 py-2 text-sm text-gray-600 shadow">正在加载…</span>
                     </div>
                   )}
-                  <table className="min-w-full border-collapse text-left">
-                    <thead className="sticky top-0 z-10 bg-gray-100">
-                      <tr>
-                        {isSelectionMode && (
-                          <th className="sticky left-0 z-20 w-16 border-b border-r border-red-200 bg-red-50/80 px-2 py-3 text-center">
-                            <SelectionSquare
-                              selected={allPageSelected}
-                              partial={somePageSelected}
-                              label={allPageSelected ? '取消选择当前页全部记录' : '选择当前页全部记录'}
-                              onClick={togglePageSelection}
-                            />
-                          </th>
-                        )}
-                        <th className={`sticky ${isSelectionMode ? 'left-16' : 'left-0'} z-20 w-14 border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500`}>#</th>
-                        <th className={`sticky ${isSelectionMode ? 'left-[7.5rem]' : 'left-14'} z-20 min-w-[5.5rem] border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500`}>回访</th>
-                        {detail.columns.map(column => (
-                          <th key={column.key} className="min-w-[9rem] border-b border-r border-gray-200 px-3 py-2 align-top">
-                            <button
-                              type="button"
-                              onClick={() => { void handleRenameColumn(column) }}
-                              className="block max-w-[16rem] truncate text-left text-sm font-semibold text-gray-800 hover:text-primary"
-                              title="点击修改列名"
-                            >
-                              {column.label}
-                            </button>
-                            <div className="mt-1 text-[11px] font-normal text-gray-500">
-                              {TYPE_LABELS[column.semantic_type] || column.semantic_type}
-                              {column.confidence < 0.65 ? ' · 低置信度' : ''}
-                            </div>
-                          </th>
-                        ))}
-                        <th aria-label="无表头待确认内容" title="无表头待确认内容" className="min-w-[18rem] border-b border-r border-amber-300 bg-amber-100 px-3 py-2" />
-                        <th className="min-w-[6rem] border-b border-gray-200 px-3 py-2 text-center text-xs font-semibold text-gray-500">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {detail.rows.length === 0 ? (
-                        <tr>
-                          <td colSpan={detail.columns.length + 4 + (isSelectionMode ? 1 : 0)} className="px-4 py-12 text-center text-sm text-gray-500">
-                            {appliedSearch ? '没有匹配的客户记录。' : '这张表格暂时没有客户记录。'}
-                          </td>
-                        </tr>
-                      ) : detail.rows.map(row => {
-                        const unresolved = pendingItems(row)
-                        const selected = selectedRowIds.has(row.id)
-                        return (
-                          <tr key={row.id} className={`border-b border-gray-100 ${selected ? 'bg-red-50/70' : 'hover:bg-gray-50/60'}`}>
+                  <div className="flex w-full items-stretch">
+                    <div className="shrink-0 self-stretch border-r border-gray-200 bg-white">
+                      <table ref={utilityTableRef} className="h-full border-collapse text-left">
+                        <thead className="sticky top-0 z-10 bg-gray-100">
+                          <tr ref={utilityHeaderRef} className="h-16">
+                            <th className="w-[5.5rem] border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">回访</th>
                             {isSelectionMode && (
-                              <td className={`sticky left-0 z-10 border-r border-red-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white/80'}`}>
+                              <th className="w-16 border-b border-r border-red-200 bg-red-50/80 px-2 py-3 text-center">
                                 <SelectionSquare
-                                  selected={selected}
-                                  label={selected ? `取消选择第 ${row.position} 条记录` : `选择第 ${row.position} 条记录`}
-                                  onClick={() => toggleRowSelection(row.id)}
+                                  selected={allPageSelected}
+                                  partial={somePageSelected}
+                                  label={allPageSelected ? '取消选择当前页全部记录' : '选择当前页全部记录'}
+                                  onClick={togglePageSelection}
                                 />
-                              </td>
+                              </th>
                             )}
-                            <td className={`sticky ${isSelectionMode ? 'left-16' : 'left-0'} z-10 border-r border-gray-200 px-2 py-2 text-center text-xs text-gray-500 ${selected ? 'bg-red-50' : 'bg-white'}`}>
-                              {row.position}
-                            </td>
-                            <td className={`sticky ${isSelectionMode ? 'left-[7.5rem]' : 'left-14'} z-10 border-r border-gray-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white'}`}>
-                              <button
-                                type="button"
-                                onClick={() => navigate('/practice', { state: { customerContext: { training_mode: 'follow_up', industry: '', scale: '', pain_points: [] }, userContext: { follow_up_source: { tableId: detail.id, rowId: row.id } } } })}
-                                className="rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                              >
-                                回访
-                              </button>
-                            </td>
-                            {detail.columns.map(column => {
-                              const uncertain = unresolved.find(item => item.column_key === column.key)
-                              return (
-                                <td key={column.key} className="border-r border-gray-100 p-0 align-top">
-                                  <EditableCell
-                                    value={row.cells[column.key] || ''}
-                                    uncertain={uncertain}
-                                    onSave={value => handleSaveCell(row, column.key, value)}
-                                  />
-                                </td>
-                              )
-                            })}
-                            <td className={`border-r border-amber-200 p-2 align-top ${unresolved.length > 0 ? 'bg-amber-50' : ''}`}>
-                              {unresolved.length === 0 ? (
-                                <span className="block min-h-[2.25rem]" />
-                              ) : (
-                                <div className="space-y-2">
-                                  {unresolved.map(item => (
-                                    <div key={item.column_key} className="rounded-md border border-amber-200 bg-amber-100/80 p-2 text-xs text-amber-950">
-                                      <div className="mb-1 flex items-center justify-between gap-2">
-                                        <span className="font-semibold">{item.label}</span>
-                                        <button
-                                          type="button"
-                                          onClick={() => { void confirmUncertain(row, [item.column_key]) }}
-                                          className="shrink-0 rounded bg-white px-2 py-0.5 font-medium text-amber-900 shadow-sm hover:bg-amber-50"
-                                        >
-                                          确认
-                                        </button>
-                                      </div>
-                                      <p className="break-words font-medium">{item.value}</p>
-                                      <p className="mt-1 text-[11px] text-amber-800">{item.reason}</p>
-                                    </div>
-                                  ))}
-                                  {unresolved.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => { void confirmUncertain(row, [], true) }}
-                                      className="w-full rounded border border-amber-300 bg-white px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-50"
-                                    >
-                                      确认本行全部内容
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-2 py-2 text-center align-top">
-                              <button
-                                type="button"
-                                onClick={() => { void handleDeleteRow(row) }}
-                                className="rounded px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
-                              >
-                                删除
-                              </button>
-                            </td>
+                            <th className="w-14 border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">#</th>
                           </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
+                        </thead>
+                        <tbody>
+                          {detail.rows.length === 0 ? (
+                            <tr><td colSpan={isSelectionMode ? 3 : 2} className="h-32 border-b border-gray-100" /></tr>
+                          ) : detail.rows.map(row => {
+                            const selected = selectedRowIds.has(row.id)
+                            return (
+                              <tr
+                                key={`utility-${row.id}`}
+                                ref={node => {
+                                  if (node) utilityRowRefs.current.set(row.id, node)
+                                  else utilityRowRefs.current.delete(row.id)
+                                }}
+                                className={`border-b border-gray-100 ${selected ? 'bg-red-50/70' : 'bg-white'}`}
+                              >
+                                <td className={`w-[5.5rem] border-r border-gray-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white'}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => navigate('/practice', { state: { customerContext: { training_mode: 'follow_up', industry: '', scale: '', pain_points: [] }, userContext: { follow_up_source: { tableId: detail.id, rowId: row.id } } } })}
+                                    className="rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                                    title="基于这条客户记录开始回访练习"
+                                  >回访</button>
+                                </td>
+                                {isSelectionMode && (
+                                  <td className={`w-16 border-r border-red-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white/80'}`}>
+                                    <SelectionSquare
+                                      selected={selected}
+                                      label={selected ? `取消选择第 ${row.position} 条记录` : `选择第 ${row.position} 条记录`}
+                                      onClick={() => toggleRowSelection(row.id)}
+                                    />
+                                  </td>
+                                )}
+                                <td className={`w-14 border-r border-gray-200 px-2 py-2 text-center text-xs text-gray-500 ${selected ? 'bg-red-50' : 'bg-white'}`}>
+                                  {row.position}
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="min-w-0 flex-1 overflow-x-auto">
+                      <table ref={dataTableRef} className="min-w-full border-collapse text-left">
+                        <thead className="sticky top-0 z-10 bg-gray-100">
+                          <tr ref={dataHeaderRef} className="h-16">
+                            {detail.columns.map(column => (
+                              <th key={column.key} className="min-w-[9rem] border-b border-r border-gray-200 px-3 py-2 align-top">
+                                <button type="button" onClick={() => { void handleRenameColumn(column) }} className="block max-w-[16rem] truncate text-left text-sm font-semibold text-gray-800 hover:text-primary" title="点击修改列名">
+                                  {column.label}
+                                </button>
+                                <div className="mt-1 text-[11px] font-normal text-gray-500">
+                                  {TYPE_LABELS[column.semantic_type] || column.semantic_type}
+                                  {column.confidence < 0.65 ? ' · 低置信度' : ''}
+                                </div>
+                              </th>
+                            ))}
+                            <th aria-label="无表头待确认内容" title="无表头待确认内容" className="min-w-[18rem] border-b border-r border-amber-300 bg-amber-100 px-3 py-2" />
+                            <th className="min-w-[6rem] border-b border-gray-200 px-3 py-2 text-center text-xs font-semibold text-gray-500">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detail.rows.length === 0 ? (
+                            <tr><td colSpan={detail.columns.length + 2} className="h-32 px-4 py-12 text-center text-sm text-gray-500">{appliedSearch ? '没有匹配的客户记录。' : '这张表格暂时没有客户记录。'}</td></tr>
+                          ) : detail.rows.map(row => {
+                            const unresolved = pendingItems(row)
+                            const selected = selectedRowIds.has(row.id)
+                            return (
+                              <tr
+                                key={row.id}
+                                ref={node => {
+                                  if (node) dataRowRefs.current.set(row.id, node)
+                                  else dataRowRefs.current.delete(row.id)
+                                }}
+                                className={`border-b border-gray-100 ${selected ? 'bg-red-50/70' : 'hover:bg-gray-50/60'}`}
+                              >
+                                {detail.columns.map(column => {
+                                  const uncertain = unresolved.find(item => item.column_key === column.key)
+                                  return (
+                                    <td key={column.key} className="border-r border-gray-100 p-0 align-top">
+                                      <EditableCell value={row.cells[column.key] || ''} uncertain={uncertain} onSave={value => handleSaveCell(row, column.key, value)} />
+                                    </td>
+                                  )
+                                })}
+                                <td className={`border-r border-amber-200 p-2 align-top ${unresolved.length > 0 ? 'bg-amber-50' : ''}`}>
+                                  {unresolved.length === 0 ? (
+                                    <span className="block min-h-[2.25rem]" />
+                                  ) : (
+                                    <div className="space-y-2">
+                                      {unresolved.map(item => (
+                                        <div key={item.column_key} className="rounded-md border border-amber-200 bg-amber-100/80 p-2 text-xs text-amber-950">
+                                          <div className="mb-1 flex items-center justify-between gap-2">
+                                            <span className="font-semibold">{item.label}</span>
+                                            <button type="button" onClick={() => { void confirmUncertain(row, [item.column_key]) }} className="shrink-0 rounded bg-white px-2 py-0.5 font-medium text-amber-900 shadow-sm hover:bg-amber-50">确认</button>
+                                          </div>
+                                          <p className="break-words font-medium">{item.value}</p>
+                                          <p className="mt-1 text-[11px] text-amber-800">{item.reason}</p>
+                                        </div>
+                                      ))}
+                                      {unresolved.length > 1 && (
+                                        <button type="button" onClick={() => { void confirmUncertain(row, [], true) }} className="w-full rounded border border-amber-300 bg-white px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-50">确认本行全部内容</button>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-2 py-2 text-center align-top">
+                                  <button type="button" onClick={() => { void handleDeleteRow(row) }} className="rounded px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50">删除</button>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-3 border-t border-gray-200 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
