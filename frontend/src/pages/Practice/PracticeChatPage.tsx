@@ -10,7 +10,7 @@
  *
  * Story: 1.2 语音对话与实时交互
  */
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import axios from 'axios'
 import { usePracticeStore } from '../../stores/practiceStore'
@@ -18,8 +18,8 @@ import { useWebSocket, StreamMessage, KnowledgeRef } from '../../hooks/useWebSoc
 import { useAudioStream } from '../../hooks/useAudioStream'
 import ChatContainer from '../../components/business/practice/ChatContainer'
 import PhaseSummaryModal from '../../components/business/practice/PhaseSummaryModal'
-import SpinStageHint from '../../components/business/practice/SpinStageHint'
-import DealProgressPanel, { type DealProgress } from '../../components/business/practice/DealProgressPanel'
+import PracticeSidebar from '../../components/business/practice/PracticeSidebar'
+import type { DealProgress } from '../../components/business/practice/DealProgressPanel'
 import PracticeMaterialsPanel from '../../components/business/practice/PracticeMaterialsPanel'
 import api, { RoleConfig } from '../../api/practice'
 import { loadSessionHistory } from '../../utils/sessionHistory'
@@ -134,6 +134,10 @@ const PracticeChatPage = () => {
   const [spinGuidanceError, setSpinGuidanceError] = useState<string | null>(null)
   const [spinGuidanceDurationMs, setSpinGuidanceDurationMs] = useState<number | null>(null)
   const [dealProgress, setDealProgress] = useState<DealProgress | null>(null)
+  const [isEndingDeal, setIsEndingDeal] = useState(false)
+  const [isForceEnding, setIsForceEnding] = useState(false)
+  const [forceEnded, setForceEnded] = useState(false)
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
   const targetSessionId = searchParams.get('sessionId') || currentSession?.id || null
   const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -239,6 +243,18 @@ const PracticeChatPage = () => {
     }
     if (wsMessage.type === 'deal_progress' && wsMessage.data) {
       setDealProgress(wsMessage.data as unknown as DealProgress)
+      return
+    }
+    if (wsMessage.type === 'milestone_event' && wsMessage.data) {
+      const notice = (wsMessage.data as { notice?: string }).notice
+      if (notice) {
+        setMessages_((previous) => [...previous, {
+          id: `milestone-${Date.now()}`,
+          type: 'system' as const,
+          content: notice,
+          timestamp: new Date().toISOString(),
+        }])
+      }
       return
     }
     // Handle different message types from WebSocket
@@ -409,6 +425,19 @@ const PracticeChatPage = () => {
     onDisconnected: handleDisconnected
   })
 
+  const handleEndDeal = useCallback(async () => {
+    const sessionId = currentSession?.id
+    if (!sessionId || isEndingDeal) return
+    setIsEndingDeal(true)
+    try {
+      await api.endSession(sessionId, dealProgress?.closing?.result || undefined)
+      navigate(`/practice/review?sessionId=${sessionId}`)
+    } catch (error) {
+      console.error('结束对练失败', error)
+      setIsEndingDeal(false)
+    }
+  }, [currentSession?.id, dealProgress?.closing?.result, isEndingDeal, navigate])
+
   const handleSendMessage = useCallback((content: string, audioData?: string) => {
     // Add user message to local state
     const userMsg: MessageItem = {
@@ -489,6 +518,82 @@ const PracticeChatPage = () => {
       setIsSummaryLoading(false)
     }
   }, [currentSession])
+
+  /**
+   * 强制结束：不看进度、不看是否谈成，直接结束本场对练，
+   * 结束后立刻打开「阶段总结」界面。
+   */
+  const handleForceEnd = useCallback(async () => {
+    const sessionId = currentSession?.id
+    if (!sessionId || isForceEnding || forceEnded) return
+    if (!window.confirm('强制结束会立刻结束本场对练并生成阶段总结，确定要结束吗？')) return
+
+    setIsForceEnding(true)
+    try {
+      await api.endSession(sessionId)
+      setForceEnded(true)
+      // 结束后自动跳到阶段总结界面
+      await handleGetPhaseSummary()
+    } catch (error) {
+      console.error('强制结束失败', error)
+      window.alert('强制结束失败，请稍后重试')
+    } finally {
+      setIsForceEnding(false)
+    }
+  }, [currentSession?.id, isForceEnding, forceEnded, handleGetPhaseSummary])
+
+  // 只有家长给了终局表态（报名/明确拒绝/还在犹豫）才显示"结束对练并生成报告"
+  const dealClosingReady = Boolean(
+    dealProgress?.closing?.suggest
+    && ['won', 'lost_explicit', 'lost_soft'].includes(dealProgress?.closing?.result || ''),
+  )
+
+  const handleCompleteMilestone = useCallback(async (milestoneId: string, outcome: string) => {
+    const sessionId = currentSession?.id
+    if (!sessionId) return
+    try {
+      setDealProgress(await api.completeMilestone(sessionId, milestoneId, outcome))
+    } catch (error) {
+      console.error('里程碑提交失败', error)
+    }
+  }, [currentSession?.id])
+
+  const handleReopenMilestone = useCallback(async (milestoneId: string) => {
+    const sessionId = currentSession?.id
+    if (!sessionId) return
+    try {
+      setDealProgress(await api.reopenMilestone(sessionId, milestoneId))
+    } catch (error) {
+      console.error('撤销里程碑失败', error)
+    }
+  }, [currentSession?.id])
+
+  // 待办事件卡：家长已答应试听/测评，等学员确认结果
+  const pendingMilestoneEvent = useMemo(() => {
+    const event = dealProgress?.pending_event
+    if (!event) return null
+    return {
+      title: event.title,
+      description: event.description,
+      actions: event.outcomes.map((outcome) => ({
+        label: outcome.label,
+        onClick: () => void handleCompleteMilestone(event.id, outcome.value),
+      })),
+    }
+  }, [dealProgress?.pending_event, handleCompleteMilestone])
+
+  // 改期：已完成的里程碑可以撤销，回到"未完成"
+  const milestoneUndo = useMemo(() => {
+    const completed = Object.entries(dealProgress?.milestones || {})
+      .find(([, value]) => value.status === 'completed')
+    if (!completed) return null
+    const labels: Record<string, string> = { trial: '试听', assessment: '班型测评' }
+    const [id] = completed
+    return {
+      label: `撤销「${labels[id] || id}」完成状态`,
+      onClick: () => void handleReopenMilestone(id),
+    }
+  }, [dealProgress?.milestones, handleReopenMilestone])
 
   if (historyError) return (
     <div role="alert" className="p-8 text-center space-y-4">
@@ -608,7 +713,7 @@ const PracticeChatPage = () => {
             onAudioChunk={sendAudioChunk}
             onStopPlayback={handleStopPlayback}
             onPlayAudio={playMessageAudio}
-            isDisabled={currentSession?.status === 'completed'}
+            isDisabled={currentSession?.status === 'completed' || forceEnded}
             isSending={isSending}
             isConnected={isConnected}
             connectionError={connectionError}
@@ -620,10 +725,12 @@ const PracticeChatPage = () => {
             onResumeAudio={audioStream.resume}
           />
         </div>
-        {/* OR-4: Real-time SPIN Stage Hint Sidebar */}
-        <div className="w-80 border-l border-gray-200 bg-gray-50 overflow-y-auto p-3">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-gray-500">{currentSession?.training_mode === 'price_objection' ? '实时价格异议指导' : '实时SPIN指导'}</p>
+        {/* 右侧栏：三段式（焦点卡 / 进度行 / 折叠区），可收起 */}
+        <PracticeSidebar
+          key={currentSession?.id}
+          deal={dealProgress}
+          guidance={spinGuidance || (currentSession?.training_mode === 'price_objection' ? INITIAL_PRICE_OBJECTION_GUIDANCE : INITIAL_SPIN_GUIDANCE)}
+          materials={(
             <PracticeMaterialsPanel
               sessionId={currentSession?.id}
               profile={currentSession?.customer_context?.preparation}
@@ -634,36 +741,48 @@ const PracticeChatPage = () => {
               searchQuery={spinGuidance?.last_search_query}
               updatedAt={spinGuidance?.updated_at}
             />
-          </div>
-          <DealProgressPanel progress={dealProgress} />
-          <SpinStageHint
-            key={currentSession?.id}
-            guidance={spinGuidance || (currentSession?.training_mode === 'price_objection' ? INITIAL_PRICE_OBJECTION_GUIDANCE : INITIAL_SPIN_GUIDANCE)}
-            updateStatus={spinGuidanceStatus}
-            updateError={spinGuidanceError}
-            updateDurationMs={spinGuidanceDurationMs}
-          />
-        </div>
+          )}
+          status={spinGuidanceStatus}
+          statusError={spinGuidanceError}
+          statusDurationMs={spinGuidanceDurationMs}
+          pendingEvent={pendingMilestoneEvent}
+          undoAction={milestoneUndo}
+          collapsed={isSidebarCollapsed}
+          onToggleCollapse={() => setIsSidebarCollapsed((value) => !value)}
+        />
       </div>
 
-      {/* Summary Button */}
+      {/* 底部工具条：结束类操作都放这里 */}
       <div className="bg-white border-t border-gray-200 px-4 py-3 flex justify-between items-center">
         <div className="text-sm text-gray-500">
-          当前阶段: <span className="font-medium text-primary">
-            {currentSession?.current_phase === 'opening' && '开场破冰'}
-            {currentSession?.current_phase === 'discovery' && '需求挖掘'}
-            {currentSession?.current_phase === 'needs' && '方案呈现'}
-            {currentSession?.current_phase === 'proposal' && '促成成交'}
-            {currentSession?.current_phase === 'closing' && '复盘总结'}
-          </span>
+          {currentSession?.status === 'completed' || forceEnded ? '历史对话 · 已结束' : '对练进行中'}
         </div>
-        <button
-          onClick={handleGetPhaseSummary}
-          disabled={currentSession?.status === 'completed'}
-          className="px-4 py-2 bg-secondary text-white rounded-lg hover:bg-secondary/90 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-all"
-        >
-          生成阶段总结
-        </button>
+        <div className="flex items-center gap-2">
+          {dealClosingReady && (
+            <button
+              onClick={handleEndDeal}
+              disabled={isEndingDeal}
+              className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-all"
+            >
+              {isEndingDeal ? '结束中…' : '结束对练并生成报告'}
+            </button>
+          )}
+          <button
+            onClick={handleForceEnd}
+            disabled={currentSession?.status === 'completed' || forceEnded || isForceEnding}
+            title="不管对话进行到哪一步，直接结束并生成阶段总结"
+            className="px-4 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-all"
+          >
+            {isForceEnding ? '结束中…' : '强制结束'}
+          </button>
+          <button
+            onClick={handleGetPhaseSummary}
+            disabled={currentSession?.status === 'completed'}
+            className="px-4 py-2 bg-secondary text-white rounded-lg hover:bg-secondary/90 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-all"
+          >
+            生成阶段总结
+          </button>
+        </div>
       </div>
 
       {/* Phase Summary Modal */}
