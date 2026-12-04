@@ -8,6 +8,7 @@ export interface CustomerColumn {
   source_header?: string | null
   semantic_type: string
   confidence: number
+  derived_from?: string | null
 }
 
 export interface UncertainItem {
@@ -124,6 +125,11 @@ const api = {
       label,
       semantic_type: semanticType,
     })
+    return response.data
+  },
+
+  async deriveRepeatedFields(tableId: string): Promise<CustomerTableDetail> {
+    const response = await axios.post(`${API_BASE}/${tableId}/columns/derive-repeated-fields`)
     return response.data
   },
 
