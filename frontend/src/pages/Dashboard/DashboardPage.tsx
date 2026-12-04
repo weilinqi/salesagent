@@ -247,7 +247,7 @@ const DashboardPage = () => {
               {recentSessions.map((s) => (
                 <div
                   key={s.id}
-                  onClick={() => navigate(`/practice/review?session_id=${s.id}`)}
+                  onClick={() => navigate(`/practice/review?sessionId=${s.id}`)}
                   className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg cursor-pointer hover:bg-gray-100"
                 >
                   <div className="w-10 h-10 rounded-full flex items-center justify-center bg-primary/10">
