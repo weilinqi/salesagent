@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import customerTableApi from '../../api/customerTables'
 import type {
@@ -10,7 +10,7 @@ import type {
   UncertainItem,
 } from '../../api/customerTables'
 
-const PAGE_SIZE = 50
+const PAGE_SIZE = 5
 
 const TYPE_LABELS: Record<string, string> = {
   phone: '电话', email: '邮箱', date: '日期', datetime: '时间',
@@ -30,13 +30,41 @@ function pendingItems(row: CustomerRow) {
   return (row.uncertain || []).filter(item => !item.reviewed)
 }
 
+function visiblePendingItems(row: CustomerRow, columns: CustomerColumn[]) {
+  const columnsByKey = new Map(columns.map(column => [column.key, column]))
+  return pendingItems(row).filter(item => {
+    const column = columnsByKey.get(item.column_key)
+    const isDateColumn = column?.semantic_type === 'date' || /日期|时间/.test(item.label)
+    // Treat annotated or alternative date formats in customer sheets as valid
+    // display values. The date remains in its own column instead of being
+    // duplicated in the review sidebar.
+    const containsCompactDate = /(?:20\d{2}\s*[./-]\s*)?\d{1,2}\s*[./月]\s*\d{1,2}/.test(item.value)
+    return !(isDateColumn && containsCompactDate)
+  })
+}
+
+function columnWidth(column: CustomerColumn, rows: CustomerRow[]) {
+  const label = `${column.label} ${TYPE_LABELS[column.semantic_type] || ''}`
+  const longestLine = Math.max(
+    label.length,
+    ...rows.flatMap(row => (row.cells[column.key] || '').split(/\r?\n/).map(line => line.length)),
+  )
+  const isNarrative = column.semantic_type === 'note' || /沟通|记录|备注|说明|需求|描述|跟进/.test(column.label)
+  if (column.semantic_type === 'phone') return 176
+  if (column.semantic_type === 'date' || column.semantic_type === 'datetime') return 152
+  if (column.semantic_type === 'amount' || column.semantic_type === 'number' || column.semantic_type === 'percentage') return 132
+  if (isNarrative) return Math.min(360, Math.max(224, longestLine * 8 + 36))
+  return Math.min(280, Math.max(132, longestLine * 14 + 36))
+}
+
 interface EditableCellProps {
   value: string
   uncertain?: UncertainItem
   onSave: (value: string) => Promise<void>
+  rowHeight?: number
 }
 
-function EditableCell({ value, uncertain, onSave }: EditableCellProps) {
+function EditableCell({ value, uncertain, onSave, rowHeight }: EditableCellProps) {
   const [draft, setDraft] = useState(value)
   const [saving, setSaving] = useState(false)
   const original = useRef(value)
@@ -58,12 +86,12 @@ function EditableCell({ value, uncertain, onSave }: EditableCellProps) {
   }
 
   return (
-    <input
+    <textarea
       value={draft}
       onChange={event => setDraft(event.target.value)}
       onBlur={() => { void commit() }}
       onKeyDown={event => {
-        if (event.key === 'Enter') event.currentTarget.blur()
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.currentTarget.blur()
         if (event.key === 'Escape') {
           setDraft(original.current)
           event.currentTarget.blur()
@@ -71,8 +99,10 @@ function EditableCell({ value, uncertain, onSave }: EditableCellProps) {
       }}
       title={uncertain ? `${uncertain.reason}\n原值：${uncertain.value}` : draft}
       aria-label={uncertain ? `待确认：${uncertain.reason}` : '可编辑单元格'}
+      style={rowHeight ? { height: `${Math.max(64, rowHeight - 2)}px` } : undefined}
       className={[
-        'w-full min-w-[8rem] border-0 bg-transparent px-2 py-2 text-sm outline-none',
+        'block h-16 w-full resize-none overflow-hidden border-0 bg-transparent px-2 py-2 text-sm leading-5 outline-none',
+        'whitespace-pre-wrap break-words',
         'focus:bg-white focus:ring-2 focus:ring-inset focus:ring-primary/40',
         uncertain ? 'bg-amber-100 text-amber-950' : '',
         saving ? 'opacity-60' : '',
@@ -140,7 +170,12 @@ export default function CustomerManagementPage() {
   const dataHeaderRef = useRef<HTMLTableRowElement>(null)
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set())
   const [bulkAction, setBulkAction] = useState<'confirm' | 'delete' | null>(null)
+  const [derivingFields, setDerivingFields] = useState(false)
   const [isSelectionMode, setIsSelectionMode] = useState(false)
+  const [customColumnWidths, setCustomColumnWidths] = useState<Record<string, number>>({})
+  const [customRowHeights, setCustomRowHeights] = useState<Record<string, number>>({})
+  const resizeCleanupRef = useRef<(() => void) | null>(null)
+  const rowResizeCleanupRef = useRef<(() => void) | null>(null)
 
   const loadTableList = useCallback(async () => {
     const items = await customerTableApi.listTables()
@@ -196,9 +231,15 @@ export default function CustomerManagementPage() {
     setIsSelectionMode(false)
   }, [selectedId, appliedSearch])
 
+  useEffect(() => {
+    setCustomColumnWidths({})
+    setCustomRowHeights({})
+  }, [selectedId, page, appliedSearch])
+
   const updateRowInState = (updated: CustomerRow) => {
     const previousRow = detail?.rows.find(row => row.id === updated.id)
-    const pendingDelta = pendingItems(previousRow || updated).length - pendingItems(updated).length
+    const columns = detail?.columns || []
+    const pendingDelta = visiblePendingItems(previousRow || updated, columns).length - visiblePendingItems(updated, columns).length
     const nextUncertainCount = Math.max(0, (detail?.uncertain_count || 0) + pendingDelta)
     setDetail(current => current ? {
       ...current,
@@ -222,7 +263,10 @@ export default function CustomerManagementPage() {
       setPage(1)
       setAppliedSearch('')
       setSearchInput('')
-      setNotice(`已导入“${imported.name}”，共 ${imported.row_count} 条记录。`)
+      const derivedLabels = imported.columns.filter(column => column.derived_from).map(column => column.label)
+      setNotice(derivedLabels.length > 0
+        ? `已导入“${imported.name}”，共 ${imported.row_count} 条记录；已将重复字段“${derivedLabels.join('、')}”整理为独立列。`
+        : `已导入“${imported.name}”，共 ${imported.row_count} 条记录。`)
     } catch (requestError: any) {
       setNotice('')
       setError(requestError?.response?.data?.detail || requestError?.message || '上传或分析表格失败')
@@ -383,6 +427,31 @@ export default function CustomerManagementPage() {
       setError(requestError?.response?.data?.detail || requestError?.message || '新增列失败')
     }
   }
+
+  const handleDeriveRepeatedFields = async () => {
+    if (!selectedId || derivingFields) return
+    const existingKeys = new Set(detail?.columns.map(column => column.key) || [])
+    setDerivingFields(true)
+    setError('')
+    try {
+      const updated = await customerTableApi.deriveRepeatedFields(selectedId)
+      const derivedLabels = updated.columns
+        .filter(column => !existingKeys.has(column.key) && column.derived_from)
+        .map(column => column.label)
+      setDetail(updated)
+      setPage(1)
+      setAppliedSearch('')
+      setSearchInput('')
+      await loadTableList()
+      setNotice(derivedLabels.length > 0
+        ? `已识别并新增独立列：${derivedLabels.join('、')}。`
+        : '未发现达到自动分类条件的重复字段；只有多条记录中反复出现的“字段名：内容”才会新增列。')
+    } catch (requestError: any) {
+      setError(requestError?.response?.data?.detail || requestError?.message || '整理重复字段失败')
+    } finally {
+      setDerivingFields(false)
+    }
+  }
   const handleRenameColumn = async (column: CustomerColumn) => {
     if (!selectedId) return
     const label = window.prompt('修改列名', column.label)?.trim()
@@ -421,6 +490,82 @@ export default function CustomerManagementPage() {
     [detail?.total],
   )
 
+  const visibleColumns = useMemo(() => {
+    let reserveColumnCount = 0
+    return (detail?.columns || []).flatMap(column => {
+      const isGenericEmptyColumn = !column.source_header && /^(文本|未命名列)/.test(column.label) &&
+        (detail?.rows || []).every(row => !(row.cells[column.key] || '').trim())
+      if (!isGenericEmptyColumn) return [column]
+      reserveColumnCount += 1
+      if (reserveColumnCount > 2) return []
+      return [{
+        ...column,
+        label: reserveColumnCount === 1 ? '备用信息' : `备用信息 ${reserveColumnCount}`,
+        confidence: 1,
+      }]
+    })
+  }, [detail?.columns, detail?.rows])
+
+  const visibleColumnWidths = useMemo(() => new Map(
+    visibleColumns.map(column => [
+      column.key,
+      customColumnWidths[column.key] || columnWidth(column, detail?.rows || []),
+    ]),
+  ), [customColumnWidths, detail?.rows, visibleColumns])
+
+  const dataTableWidth = useMemo(() => (
+    visibleColumns.reduce((total, column) => total + (visibleColumnWidths.get(column.key) || 160), 0) + 400
+  ), [visibleColumnWidths, visibleColumns])
+
+  const startColumnResize = (columnKey: string, event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    resizeCleanupRef.current?.()
+    const startX = event.clientX
+    const startWidth = visibleColumnWidths.get(columnKey) || 160
+    const handleMove = (moveEvent: PointerEvent) => {
+      const nextWidth = Math.max(112, Math.min(720, startWidth + moveEvent.clientX - startX))
+      setCustomColumnWidths(current => ({ ...current, [columnKey]: nextWidth }))
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      resizeCleanupRef.current = null
+    }
+    resizeCleanupRef.current = cleanup
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
+  }
+
+  const startRowResize = (rowId: string, event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    rowResizeCleanupRef.current?.()
+    const startY = event.clientY
+    const startHeight = customRowHeights[rowId] || dataRowRefs.current.get(rowId)?.getBoundingClientRect().height || 64
+    const handleMove = (moveEvent: PointerEvent) => {
+      const nextHeight = Math.max(64, Math.min(560, startHeight + moveEvent.clientY - startY))
+      setCustomRowHeights(current => ({ ...current, [rowId]: nextHeight }))
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      rowResizeCleanupRef.current = null
+    }
+    rowResizeCleanupRef.current = cleanup
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
+  }
+
+  useEffect(() => () => {
+    resizeCleanupRef.current?.()
+    rowResizeCleanupRef.current?.()
+  }, [])
+
   useLayoutEffect(() => {
     const rows = detail?.rows || []
     const syncRowHeights = () => {
@@ -453,7 +598,7 @@ export default function CustomerManagementPage() {
       observer.disconnect()
       window.removeEventListener('resize', syncRowHeights)
     }
-  }, [detail?.rows, isSelectionMode])
+  }, [customRowHeights, detail?.rows, isSelectionMode])
 
   const selectedSummary = tables.find(table => table.id === selectedId)
 
@@ -574,7 +719,7 @@ export default function CustomerManagementPage() {
                         )}
                       </div>
                       <p className="mt-1 text-xs text-gray-500">
-                        上次更新 {formatDate(detail.updated_at)} · 当前为动态列结构，不强制套用固定客户表头
+                        上次更新 {formatDate(detail.updated_at)} · 重复出现的“字段名：内容”可整理为独立列
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -583,6 +728,15 @@ export default function CustomerManagementPage() {
                       </button>
                       <button type="button" onClick={() => { void handleAddColumn() }} className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
                         新增列
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { void handleDeriveRepeatedFields() }}
+                        disabled={derivingFields}
+                        title="识别多条记录中反复出现的“字段名：内容”，例如“到店日期：5/12”"
+                        className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-800 hover:bg-violet-100 disabled:cursor-wait disabled:opacity-60"
+                      >
+                        {derivingFields ? '正在整理…' : '整理重复字段'}
                       </button>
                       <button
                         type="button"
@@ -681,7 +835,7 @@ export default function CustomerManagementPage() {
                                 />
                               </th>
                             )}
-                            <th className="w-14 border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">#</th>
+                            <th title="拖动表头右侧的竖线调整列宽；拖动序号格底部的横线调整行高" className="w-14 border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">#</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -696,6 +850,7 @@ export default function CustomerManagementPage() {
                                   if (node) utilityRowRefs.current.set(row.id, node)
                                   else utilityRowRefs.current.delete(row.id)
                                 }}
+                                style={{ height: `${customRowHeights[row.id] || 64}px` }}
                                 className={`border-b border-gray-100 ${selected ? 'bg-red-50/70' : 'bg-white'}`}
                               >
                                 <td className={`w-[5.5rem] border-r border-gray-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white'}`}>
@@ -715,8 +870,15 @@ export default function CustomerManagementPage() {
                                     />
                                   </td>
                                 )}
-                                <td className={`w-14 border-r border-gray-200 px-2 py-2 text-center text-xs text-gray-500 ${selected ? 'bg-red-50' : 'bg-white'}`}>
+                                <td className={`relative w-14 border-r border-gray-200 px-2 py-2 text-center text-xs text-gray-500 ${selected ? 'bg-red-50' : 'bg-white'}`}>
                                   {row.position}
+                                  <button
+                                    type="button"
+                                    aria-label={`拖动调整第 ${row.position} 条记录的行高`}
+                                    title="拖动调整行高"
+                                    onPointerDown={event => startRowResize(row.id, event)}
+                                    className="absolute bottom-0 left-0 right-0 z-10 h-2 cursor-row-resize touch-none border-t border-transparent hover:border-primary hover:bg-primary/10"
+                                />
                                 </td>
                               </tr>
                             )
@@ -726,29 +888,43 @@ export default function CustomerManagementPage() {
                     </div>
 
                     <div className="min-w-0 flex-1 overflow-x-auto">
-                      <table ref={dataTableRef} className="min-w-full border-collapse text-left">
+                      <table ref={dataTableRef} style={{ width: `${dataTableWidth}px` }} className="min-w-full table-fixed border-collapse text-left">
+                        <colgroup>
+                          {visibleColumns.map(column => (
+                            <col key={column.key} style={{ width: `${visibleColumnWidths.get(column.key) || 160}px` }} />
+                          ))}
+                          <col style={{ width: '12rem' }} />
+                          <col style={{ width: '6rem' }} />
+                        </colgroup>
                         <thead className="sticky top-0 z-10 bg-gray-100">
                           <tr ref={dataHeaderRef} className="h-16">
-                            {detail.columns.map(column => (
-                              <th key={column.key} className="min-w-[9rem] border-b border-r border-gray-200 px-3 py-2 align-top">
-                                <button type="button" onClick={() => { void handleRenameColumn(column) }} className="block max-w-[16rem] truncate text-left text-sm font-semibold text-gray-800 hover:text-primary" title="点击修改列名">
+                            {visibleColumns.map(column => (
+                              <th key={column.key} className="relative border-b border-r border-gray-200 px-3 py-2 align-top">
+                                <button type="button" onClick={() => { void handleRenameColumn(column) }} className="block w-full break-words pr-3 text-left text-sm font-semibold leading-5 text-gray-800 hover:text-primary" title="点击修改列名">
                                   {column.label}
                                 </button>
                                 <div className="mt-1 text-[11px] font-normal text-gray-500">
                                   {TYPE_LABELS[column.semantic_type] || column.semantic_type}
                                   {column.confidence < 0.65 ? ' · 低置信度' : ''}
                                 </div>
+                                <button
+                                  type="button"
+                                  aria-label={`拖动调整“${column.label}”列宽`}
+                                  title="拖动调整列宽"
+                                  onPointerDown={event => startColumnResize(column.key, event)}
+                                  className="absolute bottom-0 right-0 top-0 z-10 w-3 cursor-col-resize touch-none border-l border-transparent hover:border-primary hover:bg-primary/10"
+                                />
                               </th>
                             ))}
-                            <th aria-label="无表头待确认内容" title="无表头待确认内容" className="min-w-[18rem] border-b border-r border-amber-300 bg-amber-100 px-3 py-2" />
-                            <th className="min-w-[6rem] border-b border-gray-200 px-3 py-2 text-center text-xs font-semibold text-gray-500">操作</th>
+                            <th aria-label="待确认内容" title="需要人工确认的内容" className="border-b border-r border-amber-300 bg-amber-100 px-3 py-2 text-left text-xs font-semibold text-amber-900">待确认内容</th>
+                            <th className="border-b border-gray-200 px-3 py-2 text-center text-xs font-semibold text-gray-500">操作</th>
                           </tr>
                         </thead>
                         <tbody>
                           {detail.rows.length === 0 ? (
-                            <tr><td colSpan={detail.columns.length + 2} className="h-32 px-4 py-12 text-center text-sm text-gray-500">{appliedSearch ? '没有匹配的客户记录。' : '这张表格暂时没有客户记录。'}</td></tr>
+                            <tr><td colSpan={visibleColumns.length + 2} className="h-32 px-4 py-12 text-center text-sm text-gray-500">{appliedSearch ? '没有匹配的客户记录。' : '这张表格暂时没有客户记录。'}</td></tr>
                           ) : detail.rows.map(row => {
-                            const unresolved = pendingItems(row)
+                            const unresolved = visiblePendingItems(row, detail.columns)
                             const selected = selectedRowIds.has(row.id)
                             return (
                               <tr
@@ -757,13 +933,14 @@ export default function CustomerManagementPage() {
                                   if (node) dataRowRefs.current.set(row.id, node)
                                   else dataRowRefs.current.delete(row.id)
                                 }}
+                                style={{ height: `${customRowHeights[row.id] || 64}px` }}
                                 className={`border-b border-gray-100 ${selected ? 'bg-red-50/70' : 'hover:bg-gray-50/60'}`}
                               >
-                                {detail.columns.map(column => {
+                                {visibleColumns.map(column => {
                                   const uncertain = unresolved.find(item => item.column_key === column.key)
                                   return (
                                     <td key={column.key} className="border-r border-gray-100 p-0 align-top">
-                                      <EditableCell value={row.cells[column.key] || ''} uncertain={uncertain} onSave={value => handleSaveCell(row, column.key, value)} />
+                                      <EditableCell value={row.cells[column.key] || ''} uncertain={uncertain} rowHeight={customRowHeights[row.id] || 64} onSave={value => handleSaveCell(row, column.key, value)} />
                                     </td>
                                   )
                                 })}
@@ -771,15 +948,14 @@ export default function CustomerManagementPage() {
                                   {unresolved.length === 0 ? (
                                     <span className="block min-h-[2.25rem]" />
                                   ) : (
-                                    <div className="space-y-2">
+                                    <div className="space-y-1">
                                       {unresolved.map(item => (
-                                        <div key={item.column_key} className="rounded-md border border-amber-200 bg-amber-100/80 p-2 text-xs text-amber-950">
-                                          <div className="mb-1 flex items-center justify-between gap-2">
-                                            <span className="font-semibold">{item.label}</span>
+                                        <div key={item.column_key} title={`${item.reason}\n原值：${item.value}`} className="rounded border border-amber-200 bg-amber-100/80 px-2 py-1.5 text-xs text-amber-950">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="min-w-0 truncate font-semibold">{item.label}</span>
                                             <button type="button" onClick={() => { void confirmUncertain(row, [item.column_key]) }} className="shrink-0 rounded bg-white px-2 py-0.5 font-medium text-amber-900 shadow-sm hover:bg-amber-50">确认</button>
                                           </div>
-                                          <p className="break-words font-medium">{item.value}</p>
-                                          <p className="mt-1 text-[11px] text-amber-800">{item.reason}</p>
+                                          <p className="mt-0.5 truncate text-amber-800">{item.value}</p>
                                         </div>
                                       ))}
                                       {unresolved.length > 1 && (

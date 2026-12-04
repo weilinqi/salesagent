@@ -18,7 +18,7 @@ from app.api.v1.customers import router, _batch_delete_rows, _confirm_all_uncert
 from app.core.security import create_access_token
 from app.database import Base, get_db
 from app.models import CustomerTable, CustomerTableRow, User
-from app.services.customer_tables import analyze_table
+from app.services.customer_tables import analyze_table, is_uncertainty_actionable
 
 
 class CustomerTableServiceTests(unittest.IsolatedAsyncioTestCase):
@@ -61,6 +61,29 @@ class CustomerTableServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("客户电话", labels)
         phone_column = next(column for column in result["columns"] if column["label"] == "客户电话")
         self.assertEqual(result["rows"][0]["cells"][phone_column["key"]], "13812345678")
+
+    async def test_repeated_labelled_values_become_customer_columns(self):
+        contents = (
+            "客户,沟通记录\n"
+            "张三,到店日期：5/11；下次跟进：5/12\n"
+            "李四,到店日期：5/13；下次跟进：5/14\n"
+            "王五,到店日期：5/15；下次跟进：5/16\n"
+        ).encode("utf-8")
+        result = await analyze_table("follow-ups.csv", contents, use_ai=False)
+        date_column = next(column for column in result["columns"] if column["label"] == "到店日期")
+        next_column = next(column for column in result["columns"] if column["label"] == "下次跟进")
+        self.assertEqual(date_column["derived_from"], "沟通记录")
+        self.assertEqual(result["rows"][1]["cells"][date_column["key"]], "5/13")
+        self.assertEqual(result["rows"][2]["cells"][next_column["key"]], "5/16")
+
+    def test_recognized_annotated_dates_are_not_counted_as_pending(self):
+        column = {"key": "col_date", "semantic_type": "date", "confidence": 0.97}
+        item = {
+            "column_key": "col_date",
+            "reason": "该值无法按已识别列的日期格式解析",
+        }
+        self.assertFalse(is_uncertainty_actionable(column, {"col_date": "（浦东）4.17"}, item))
+        self.assertTrue(is_uncertainty_actionable(column, {"col_date": "孩子不愿意补习"}, item))
 
 
 class CustomerTableApiTests(unittest.TestCase):
