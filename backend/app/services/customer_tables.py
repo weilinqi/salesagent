@@ -23,6 +23,9 @@ MAX_COLUMNS = 80
 MAX_SAMPLE_ROWS = 8
 MAX_EMPTY_COLUMNS_TO_PRESERVE = 2
 MIN_REPEATED_FIELD_ROWS = 3
+# Repeated in at least 40% of relevant records: low enough to surface useful
+# customer fields, while the three-row minimum prevents one-off prose from
+# changing the table schema.
 MIN_REPEATED_FIELD_COVERAGE = 0.4
 ALLOWED_TYPES = {
     "text", "phone", "email", "date", "datetime", "amount", "number",

@@ -480,8 +480,6 @@ async def import_customer_table(
     db.commit()
     db.refresh(table)
     return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
-
-
 @router.get("/follow-up-archives", response_model=FollowUpArchiveResponse)
 async def list_follow_up_archives(
     keyword: str = Query("", max_length=200),
@@ -595,8 +593,6 @@ async def get_follow_up_archive_pdf(
             "Content-Length": str(len(pdf_bytes)),
         },
     )
-
-
 @router.get("/{table_id}", response_model=CustomerTableDetail)
 async def get_customer_table(
     table_id: str,
