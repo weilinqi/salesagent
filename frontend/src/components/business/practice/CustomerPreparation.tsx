@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import axios from 'axios'
-import SalesMaterialPreview from './SalesMaterialPreview'
 import SalesSuggestions from './SalesSuggestions'
+import CustomerPicker, { type PickedCustomer } from './CustomerPicker'
 
 export type PreparationProfile = Record<'industry' | 'product' | 'target' | 'organization' | 'needs' | 'preferences' | 'goal' |
   'price_brand_a' | 'price_brand_b' | 'price_brand_c' | 'price_comparison_aspect' | 'price_concern' |
-  'customer_name' | 'history_summary' | 'current_progress' | 'follow_up_expectation', string>
+  'customer_name' | 'history_summary' | 'current_progress' | 'follow_up_expectation' | 'extras', string>
 const fields: [keyof PreparationProfile, string, string][] = [
-  ['industry', '推销行业', '待补充'], ['product', '产品或服务', '必填'],
+  ['customer_name', '客户姓名', '可选'],
+    ['industry', '推销行业', '待补充'], ['product', '产品或服务', '必填'],
   ['target', '对象身份／职务', '必填'], ['organization', '关联公司／机构／人物', '可选'],
   ['needs', '需求与使用场景', '待补充'], ['preferences', '喜好与顾虑', '可选'],
   ['goal', '本次练习目标', '必填'],
@@ -31,7 +32,7 @@ const followUpFields: [keyof PreparationProfile, string, string][] = [
 const empty: PreparationProfile = {
   industry: '', product: '', target: '', organization: '', needs: '', preferences: '', goal: '',
   price_brand_a: '', price_brand_b: '', price_brand_c: '', price_comparison_aspect: '', price_concern: '',
-  customer_name: '', history_summary: '', current_progress: '', follow_up_expectation: '',
+  customer_name: '', history_summary: '', current_progress: '', follow_up_expectation: '', extras: '',
 }
 const unknownValues = new Set(['', '未知', '不清楚', '不知道', '待补充', '待了解', '太贵', '很贵', '价格高'])
 const isKnown = (value: string) => !unknownValues.has(value.trim())
@@ -66,8 +67,9 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [background, setBackground] = useState<Background | null>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickedFrom, setPickedFrom] = useState('')
   const [searching, setSearching] = useState(false)
-  const [showMaterials, setShowMaterials] = useState(false)
   const [searchRevision, setSearchRevision] = useState(0)
   const cache = useRef(new Map<string, { data: Background; at: number }>())
   const request = useRef<AbortController | null>(null)
@@ -88,6 +90,14 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   ))
   const ready = missingRequiredFields.length === 0
   const missingRequiredLabels = missingRequiredFields.map(([, label]) => label)
+  const applyPickedCustomer = (picked: PickedCustomer) => {
+    setProfile(prev => ({
+      ...prev,
+      ...picked.profile,
+      extras: picked.extras.map(item => item.label + '：' + item.value).join('；'),
+    }))
+    setPickedFrom(picked.tableName)
+  }
   const sourceCount = (topic: string) => background?.sources.filter(source => source.topic?.startsWith(topic)).length || 0
   const priceComparison = background?.price_comparison || (trainingMode === 'price_objection' ? localPriceComparison(profile) : undefined)
 
@@ -224,16 +234,20 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     {error && <p role="alert" className="text-sm text-amber-700">{error}</p>}
     <div className="rounded-lg border divide-y">
       <h3 className="p-3 font-medium">{isFollowUp ? '客户回访信息 · 可直接修改' : trainingMode === 'price_objection' ? '对象与价格信息 · 可直接修改' : '对象信息 · 可直接修改'}</h3>
-      {visibleFields.map(([key, label, requirement]) => <label key={key} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start">
+      <div className="flex flex-wrap items-center gap-2 p-3">
+        <button type="button" onClick={() => setPickerOpen(true)} disabled={starting} className="rounded-lg border border-primary px-3 py-1.5 text-sm text-primary hover:bg-blue-50 disabled:opacity-40">从客户列表选择</button>
+        {pickedFrom && <span className="text-xs text-gray-500">已从「{pickedFrom}」带入（客户表格 · 内部）</span>}
+      </div>
+      <CustomerPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onPick={applyPickedCustomer} />      {visibleFields.map(([key, label, requirement]) => <label key={key} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start">
         <span className="text-sm sm:w-44 shrink-0">{label} <span className="text-xs text-gray-400">{requirement}</span></span>
         {key === 'price_concern'
           ? <textarea aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} rows={3} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value }))} placeholder="用“客户认为/担心……”写清 A 与 B 在价格比较方面的具体顾虑" className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />
           : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value }))} placeholder={key === 'price_comparison_aspect' ? '例如：单课时价格、课程总价、年费或课时包' : key === 'product' && trainingMode === 'price_objection' ? '例如：高三数学一对一、雅思6.5强化班' : requirement} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />}
       </label>)}
     </div>
-    <button type="button" aria-expanded={showMaterials} aria-controls="sales-materials" onClick={() => setShowMaterials(value => !value)} className="min-h-14 rounded-lg bg-primary px-8 py-3 text-lg font-medium text-white hover:bg-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">{showMaterials ? '收起资料' : '展示资料'}</button>
+    
     {searching && <p role="status" className="text-sm text-blue-600">正在分别检索 A/B 和市场资料，可能需要几十秒…</p>}
-    <div id="sales-materials" hidden={!showMaterials} className="space-y-4">
+    <div id="sales-materials"  className="space-y-4">
     {!searching && !background && <p className="text-sm text-gray-500">填写产品和对象信息后，将自动生成相关资料。</p>}
     {background && <div className="rounded-lg bg-gray-50 p-3 text-sm"><h3 className="font-medium">背景介绍：{background.organization}</h3>{background.digest_version && background.overview && <div className="my-3 rounded bg-white p-3"><h4 className="font-medium">机构背景</h4><p className="mt-1">{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></div>}{!background.overview && background.basic_background && <p className="my-3 rounded bg-white p-3 text-gray-700">{background.basic_background}</p>}{background.digest_version ? background.insights?.length ? <ol className="list-decimal pl-5 space-y-4">{background.insights.map((item, i) => <li key={i}><h4 className="font-medium">{item.title}</h4><p className="mt-1">{item.summary}</p><ul className="mt-2 space-y-1 text-xs">{item.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><span className="text-gray-500"> · {source.date || '日期未提供'}</span></li>)}</ul></li>)}</ol> : <p className="text-gray-500">暂未整理出可核验的公开资料；上方已列出本次情景中的已知信息。</p> : <><div className="mb-3"><h4 className="font-medium">背景概况</h4>{background.overview ? <><p>{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></> : <p className="text-gray-500">暂未查到可靠的背景概况。</p>}</div><ol className="list-decimal pl-5 space-y-3">{background.sources.map((source, i) => <li key={i}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><p>{source.summary}</p><p className="text-xs text-gray-500">{source.topic} · {source.publisher} · {source.date || '日期未提供'}</p></li>)}</ol></>}{background.gaps?.filter(gap => /失败|超时|重试|未完成|不可用/.test(gap)).map((gap, i) => <p key={i} className="mt-2 text-amber-700">{gap}</p>)}<p className="mt-3 text-xs text-gray-500">信息可能不准确或存在时效差异，请仔细甄别，并以来源原文及机构最新公布的信息为准。</p>{background.checked_at && <p className="mt-2 text-xs text-gray-400">查询时间：{new Date(background.checked_at).toLocaleString()}</p>}</div>}
     {trainingMode === 'price_objection' && priceComparison && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
@@ -273,7 +287,6 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       </div>
       {background?.gaps?.some(gap => /超时|不可用|失败|重试/.test(gap)) && <button type="button" onClick={() => setSearchRevision(value => value + 1)} className="mt-2 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100">重新检索</button>}
     </div>}
-    {!searching && background?.search_key === [preparedForPractice.organization, preparedForPractice.product, preparedForPractice.needs, preparedForPractice.target].map(value => value.trim()).join('\n') && <SalesMaterialPreview key={JSON.stringify(preparedForPractice) + trainingMode + background.checked_at} profile={preparedForPractice} background={background} trainingMode={trainingMode} />}
     </div>
     {preparedForPractice.product.trim() && preparedForPractice.target.trim() && <SalesSuggestions key={trainingMode + JSON.stringify(preparedForPractice)} trainingMode={trainingMode} profile={preparedForPractice} />}
     <p className="text-xs text-gray-500">{isFollowUp ? '回访模拟会基于客户历史与当前进度展开；未填写的信息保持未知。' : trainingMode === 'price_objection' ? '未填资料保持未知。价格模式中客户会持续关注价格顾虑，不编造报价、优惠或竞品价格。' : '未填资料保持未知。模拟设定：客户沟通谨慎、适度追问，依据你的回应调整态度。'}</p>
