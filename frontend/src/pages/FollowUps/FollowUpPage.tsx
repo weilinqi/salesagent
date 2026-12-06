@@ -33,13 +33,21 @@ export default function FollowUpPage() {
   const update = (key: keyof FollowUpProfile, value: string) => setProfile(current => ({ ...current, [key]: value }))
   const continueToPractice = () => {
     const preparation: Partial<PreparationProfile> = {
-      product: profile.product, target: profile.identity, organization: profile.customer_name,
-      needs: [profile.history_summary, profile.current_progress].filter(Boolean).join('；'), preferences: profile.current_progress, goal: profile.expectation,
+      product: profile.product, target: profile.identity, customer_name: profile.customer_name,
+      history_summary: profile.history_summary, current_progress: profile.current_progress,
+      follow_up_expectation: profile.expectation, goal: profile.expectation,
     }
     navigate('/practice', { state: {
-      customerContext: { training_mode: 'full', industry: '', scale: '', pain_points: preparation.needs ? [preparation.needs] : [], preparation, follow_up: true },
+      customerContext: { training_mode: 'follow_up', industry: '', scale: '', pain_points: [], preparation, follow_up: true },
       investigationResult: { name: profile.customer_name, title: profile.identity, background: profile.history_summary, potential_pains: profile.current_progress ? [profile.current_progress] : [] },
-      userContext: { follow_up: true, follow_up_profile: profile },
+      userContext: {
+        follow_up: true,
+        follow_up_profile: profile,
+        follow_up_bubbles: scripts,
+        // Keep the stable customer-table reference so a completed exercise
+        // can later appear in that customer's 回访档案 rather than a generic history.
+        ...(entry.tableId && entry.rowId ? { follow_up_source: { tableId: entry.tableId, rowId: entry.rowId } } : {}),
+      },
     } })
   }
 
