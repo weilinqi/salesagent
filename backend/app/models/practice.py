@@ -90,6 +90,27 @@ class PracticeTimer(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class PracticeTopic(Base):
+    """对练话题卡：访前准备生成，对练中被逐条划掉。
+
+    独立成表的原因同 PracticeDealState：项目靠 create_all 建表，新表自动生效。
+    """
+    __tablename__ = "practice_topics"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    session_id = Column(String(36), ForeignKey("practice_sessions.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    code = Column(String(40), default="custom")        # 槽位 key 或 custom_xxx
+    label = Column(String(40), default="")
+    stage = Column(String(2), default="P")             # S/P/I/N
+    priority = Column(String(10), default="should")    # must/should/nice
+    question = Column(String(120), default="")
+    why = Column(String(80), default="")
+    sort_order = Column(Integer, default=0)
+    answered = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class PracticeMessage(Base):
     """Practice message model"""
     __tablename__ = "practice_messages"

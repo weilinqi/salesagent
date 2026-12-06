@@ -21,7 +21,7 @@ import PhaseSummaryModal from '../../components/business/practice/PhaseSummaryMo
 import PracticeSidebar from '../../components/business/practice/PracticeSidebar'
 import type { DealProgress } from '../../components/business/practice/DealProgressPanel'
 import PracticeMaterialsPanel from '../../components/business/practice/PracticeMaterialsPanel'
-import api, { RoleConfig } from '../../api/practice'
+import api, { RoleConfig, type PracticeTopic } from '../../api/practice'
 import { loadSessionHistory } from '../../utils/sessionHistory'
 
 interface MessageItem {
@@ -138,6 +138,7 @@ const PracticeChatPage = () => {
   const [isForceEnding, setIsForceEnding] = useState(false)
   const [forceEnded, setForceEnded] = useState(false)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
+  const [topics, setTopics] = useState<PracticeTopic[]>([])
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [timerPaused, setTimerPaused] = useState(false)
   const elapsedRef = useRef(0)
@@ -195,6 +196,31 @@ const PracticeChatPage = () => {
   const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
+
+
+  // 话题卡：进入对练后异步加载/生成，不阻塞开练。
+  // 必须等历史加载完成（loadedSessionId 对齐），否则会用过期会话发请求。
+  useEffect(() => {
+    const sessionId = loadedSessionId && currentSession?.id === loadedSessionId ? loadedSessionId : null
+    if (!sessionId) return
+    let cancelled = false
+    const loader = currentSession?.status === 'completed'
+      ? api.getTopics(sessionId)
+      : api.loadTopics(sessionId)
+    loader
+      .then((list) => { if (!cancelled) setTopics(list) })
+      .catch(() => { /* 生成失败不影响对练 */ })
+    return () => { cancelled = true }
+  }, [loadedSessionId, currentSession?.id, currentSession?.status])
+
+  const handleToggleTopic = useCallback(async (topicId: string, answered: boolean) => {
+    setTopics((prev) => prev.map((item) => (item.id === topicId ? { ...item, answered } : item)))
+    try {
+      await api.setTopicAnswered(topicId, answered)
+    } catch {
+      setTopics((prev) => prev.map((item) => (item.id === topicId ? { ...item, answered: !answered } : item)))
+    }
+  }, [])
 
   // Track current AI message ID for audio chunk accumulation
   const currentAIMessageIdRef = useRef<string | null>(null)
@@ -800,6 +826,8 @@ const PracticeChatPage = () => {
           statusDurationMs={spinGuidanceDurationMs}
           pendingEvent={pendingMilestoneEvent}
           undoAction={milestoneUndo}
+          topics={topics}
+          onToggleTopic={handleToggleTopic}
           collapsed={isSidebarCollapsed}
           onToggleCollapse={() => setIsSidebarCollapsed((value) => !value)}
         />

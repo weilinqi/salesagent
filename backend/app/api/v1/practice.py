@@ -385,6 +385,135 @@ async def report_practice_timer(session_id: UUID, payload: TimerReport,
     return {"session_id": str(session_id), "seconds": int(timer.seconds or 0)}
 
 
+class TopicAnsweredRequest(BaseModel):
+    """手动勾选话题卡是否已问到。"""
+    answered: bool = True
+
+
+def _topic_payload(topic, slot_filled: bool = False) -> dict:
+    return {
+        "id": topic.id,
+        "code": topic.code,
+        "label": topic.label,
+        "stage": topic.stage,
+        "priority": topic.priority,
+        "question": topic.question,
+        "why": topic.why,
+        "answered": bool(topic.answered or slot_filled),
+    }
+
+
+def _filled_slot_codes(db: Session, session_id) -> set:
+    """对练中已抽到的槽位，用来把话题卡自动划掉。"""
+    from app.models.practice import PracticeDealState
+
+    state = db.query(PracticeDealState).filter(
+        PracticeDealState.session_id == str(session_id)
+    ).first()
+    if state is None:
+        return set()
+    slots = state.slots or {}
+    return {code for code, value in slots.items() if value}
+
+
+def _session_topics(db: Session, session_id):
+    from app.models.practice import PracticeTopic
+
+    return (
+        db.query(PracticeTopic)
+        .filter(PracticeTopic.session_id == str(session_id))
+        .order_by(PracticeTopic.sort_order)
+        .all()
+    )
+
+
+@router.get("/sessions/{session_id}/topics")
+async def list_topics(session_id: UUID, db: Session = Depends(get_db)):
+    """侧栏「我的问题清单」：话题卡 + 是否已问到。"""
+    session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+    filled = _filled_slot_codes(db, session_id)
+    rows = _session_topics(db, session_id)
+    return {
+        "topics": [_topic_payload(row, row.code in filled) for row in rows],
+        "total": len(rows),
+    }
+
+
+@router.post("/sessions/{session_id}/topics/generate")
+async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_db)):
+    """根据访前准备生成话题卡；已生成过则直接返回。"""
+    import asyncio
+
+    from app.models.practice import PracticeTopic
+    from app.services.conversation import topics as topic_rules
+    from app.services.llm import get_minimax_service
+
+    session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+
+    existing = _session_topics(db, session_id)
+    if existing:
+        filled = _filled_slot_codes(db, session_id)
+        return {"topics": [_topic_payload(row, row.code in filled) for row in existing],
+                "total": len(existing), "generated": False}
+
+    context = session.customer_context or {}
+    profile = context.get("preparation") or {}
+    background = context.get("preparation_background")
+
+    generated: list = []
+    try:
+        service = get_minimax_service()
+        if getattr(service, "api_key", ""):
+            raw = await asyncio.wait_for(
+                service.chat(
+                    [
+                        {"role": "system", "content": "你是销售教练，只输出 JSON。"},
+                        {"role": "user", "content": topic_rules.build_topic_prompt(profile, background)},
+                    ],
+                    model="MiniMax-M3",
+                    temperature=0.3,
+                    max_tokens=900,
+                ),
+                timeout=25,
+            )
+            generated = topic_rules.parse_topics(raw)
+    except Exception as error:  # 生成失败不能影响开练
+        print(f"[TOPICS] generate failed (non-fatal): {type(error).__name__}")
+
+    if not generated:
+        generated = topic_rules.fallback_topics(profile)
+
+    for index, item in enumerate(topic_rules.sort_topics(generated)):
+        db.add(PracticeTopic(
+            session_id=str(session_id),
+            code=item["code"], label=item["label"], stage=item["stage"],
+            priority=item["priority"], question=item["question"], why=item["why"],
+            sort_order=index,
+        ))
+    db.commit()
+
+    rows = _session_topics(db, session_id)
+    return {"topics": [_topic_payload(row) for row in rows], "total": len(rows), "generated": True}
+
+
+@router.patch("/topics/{topic_id}")
+async def update_topic_answered(topic_id: UUID, payload: TopicAnsweredRequest,
+                                db: Session = Depends(get_db)):
+    """手动勾选/取消话题卡。"""
+    from app.models.practice import PracticeTopic
+
+    topic = db.query(PracticeTopic).filter(PracticeTopic.id == str(topic_id)).first()
+    if topic is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="话题不存在")
+    topic.answered = bool(payload.answered)
+    db.commit()
+    return _topic_payload(topic)
+
+
 @router.post("/sessions/{session_id}/end")
 async def end_session(session_id: UUID, payload: EndSessionRequest | None = None,
                       db: Session = Depends(get_db)):
