@@ -21,6 +21,9 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_DATA_ROWS = 5000
 MAX_COLUMNS = 80
 MAX_SAMPLE_ROWS = 8
+MAX_EMPTY_COLUMNS_TO_PRESERVE = 2
+MIN_REPEATED_FIELD_ROWS = 3
+MIN_REPEATED_FIELD_COVERAGE = 0.5
 ALLOWED_TYPES = {
     "text", "phone", "email", "date", "datetime", "amount", "number",
     "percentage", "identifier", "url", "status", "person", "company",
@@ -46,11 +49,15 @@ DATE_PATTERNS = (
     "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y年%m月%d日",
     "%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S",
 )
+SHORT_DATE_RE = re.compile(r"(?<!\d)(?P<month>1[0-2]|0?[1-9])\s*[./月]\s*(?P<day>3[01]|[12]\d|0?[1-9])(?:日)?(?!\d)")
 EMBEDDED_FIELD_PATTERNS = {
     "客户姓名": re.compile(r"(?:客户姓名|姓名)\s*[:：]\s*"),
     "客户电话": re.compile(r"(?:客户电话|联系电话|联系方式|手机号码|手机号|手机|电话)\s*[:：]\s*"),
     "客户身份/职业": re.compile(r"(?:客户身份|身份|职业|职位)\s*[:：]\s*"),
 }
+REPEATED_FIELD_PATTERN = re.compile(
+    r"(?:^|[\n\r；;|，,。])\s*(?P<label>[\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9（）()_\- ]{1,18}?)\s*[:：]\s*"
+)
 
 
 class CustomerTableError(ValueError):
@@ -169,7 +176,16 @@ def _parse_date(value: str) -> Optional[date]:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         return parsed.date()
     except ValueError:
-        return None
+        # Customer sheets often use compact or annotated dates such as
+        # "（浦东）4.17" and "5/11 或 5/12". They are valid date entries for
+        # review purposes even when no year is written.
+        match = SHORT_DATE_RE.search(text)
+        if not match:
+            return None
+        try:
+            return date(date.today().year, int(match.group("month")), int(match.group("day")))
+        except ValueError:
+            return None
 
 
 def _numeric_value(value: str) -> Optional[float]:
@@ -188,7 +204,7 @@ def _header_type(header: str) -> Optional[str]:
         return "phone"
     if "邮箱" in text or "email" in text or "e-mail" in text:
         return "email"
-    if any(word in text for word in ("日期", "月份")) or "date" in text:
+    if any(word in text for word in ("日期", "月份", "时间")) or "date" in text:
         return "date"
     if any(word in text for word in ("金额", "单价", "价格", "小计", "合计", "收入", "费用")):
         return "amount"
@@ -202,7 +218,13 @@ def _header_type(header: str) -> Optional[str]:
         return "url"
     if any(word in text for word in ("状态", "阶段")):
         return "status"
+    if any(word in text for word in ("客户等级", "跟进标签", "是否", "到店")):
+        return "status"
+    if any(word in text for word in ("沟通", "记录", "备注", "说明", "需求")):
+        return "note"
     if any(word in text for word in ("姓名", "联系人")):
+        return "person"
+    if any(word in text for word in ("家长", "学生")):
         return "person"
     if any(word in text for word in ("公司", "单位")):
         return "company"
@@ -210,14 +232,20 @@ def _header_type(header: str) -> Optional[str]:
         return "address"
     if any(word in text for word in ("备注", "说明", "需求")):
         return "note"
+    if any(word in text for word in ("年级", "学校", "学科", "科目", "课程", "标签")):
+        return "text"
     return None
 
 
 def infer_column_type(header: str, values: list[str]) -> tuple[str, float]:
+    header_type = _header_type(header)
     nonempty = [value for value in values if value.strip()]
     if not nonempty:
-        return "text", 0.2
-    header_type = _header_type(header)
+        return (header_type or "text"), (0.82 if header_type else 0.2)
+    # Explicit business headers are more reliable than incidental values inside
+    # a long note (for example, "5/12" in a TMK communication record).
+    if header_type in {"note", "status", "person", "text", "company", "address"}:
+        return header_type, 0.8
     sample = nonempty[:50]
     checks = {
         "phone": sum(bool(PHONE_RE.search(value)) for value in sample) / len(sample),
@@ -251,16 +279,20 @@ def infer_column_type(header: str, values: list[str]) -> tuple[str, float]:
 
 def _build_columns(headers: list[str], data_rows: list[list[str]]) -> list[dict[str, Any]]:
     width = max([len(headers)] + [len(row) for row in data_rows] + [0])
-    headers = _dedupe_headers(headers + [""] * (width - len(headers)))
+    raw_headers = (headers + [""] * (width - len(headers)))[:width]
+    headers = _dedupe_headers(raw_headers)
     columns: list[dict[str, Any]] = []
     for index, header in enumerate(headers):
         values = [row[index] if index < len(row) else "" for row in data_rows]
         semantic_type, confidence = infer_column_type(header, values)
-        source_header = header if header and not header.startswith("未命名列") else None
+        raw_header = _clean_header(raw_headers[index], "")
+        source_header = raw_header or None
         label = header
         if not source_header:
-            base = TYPE_LABELS.get(semantic_type, f"未命名列 {index + 1}")
+            base = "备用信息" if not any(value.strip() for value in values) else TYPE_LABELS.get(semantic_type, f"未命名列 {index + 1}")
             label = base
+            if base == "备用信息":
+                confidence = 1.0
         columns.append({
             "key": f"col_{index + 1}",
             "label": label,
@@ -356,6 +388,112 @@ def _expand_embedded_columns(
         data_rows = expanded_data_rows
         original_rows = expanded_original_rows
         break
+    return columns, data_rows, original_rows
+
+
+def _normalized_field_name(value: str) -> str:
+    return re.sub(r"[\s（）()_\-]", "", _clean_header(value, "")).casefold()
+
+
+def _extract_repeated_field_values(value: str) -> dict[str, str]:
+    """Extract clear `field: value` fragments from a free-text table cell."""
+    matches = list(REPEATED_FIELD_PATTERN.finditer(value))
+    if not matches:
+        return {}
+    fields: dict[str, str] = {}
+    for index, match in enumerate(matches):
+        label = _clean_header(match.group("label"), "")
+        if not label:
+            continue
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(value)
+        field_value = value[match.end():end].strip(" \n\t|,，;；。")
+        # A label without a value is not useful enough to create a column.
+        if field_value and label not in fields:
+            fields[label] = field_value
+    return fields
+
+
+def find_repeated_field_candidates(
+    columns: list[dict[str, Any]], data_rows: list[list[str]]
+) -> list[dict[str, Any]]:
+    """Find high-confidence repeated labelled fragments suitable for new columns.
+
+    Only fields repeated in at least three non-empty records and half of the
+    source column are returned. This avoids treating one-off prose as a table
+    schema change.
+    """
+    existing_names = {
+        _normalized_field_name(str(column.get("source_header") or column.get("label") or ""))
+        for column in columns
+    }
+    selected_names = set(existing_names)
+    candidates: list[dict[str, Any]] = []
+    for source_index, column in enumerate(columns):
+        values = [row[source_index] if source_index < len(row) else "" for row in data_rows]
+        nonempty_count = sum(bool(value.strip()) for value in values)
+        if nonempty_count < MIN_REPEATED_FIELD_ROWS:
+            continue
+        by_name: dict[str, dict[str, Any]] = {}
+        for row_index, value in enumerate(values):
+            for label, extracted in _extract_repeated_field_values(value).items():
+                normalized = _normalized_field_name(label)
+                if not normalized or normalized in existing_names:
+                    continue
+                item = by_name.setdefault(label, {"values": [""] * len(data_rows), "count": 0})
+                if not item["values"][row_index]:
+                    item["values"][row_index] = extracted
+                    item["count"] += 1
+        for label, item in by_name.items():
+            normalized = _normalized_field_name(label)
+            coverage = item["count"] / nonempty_count
+            if (
+                item["count"] < MIN_REPEATED_FIELD_ROWS
+                or coverage < MIN_REPEATED_FIELD_COVERAGE
+                or normalized in selected_names
+            ):
+                continue
+            semantic_type, confidence = infer_column_type(label, item["values"])
+            candidates.append({
+                "label": label,
+                "source_index": source_index,
+                "source_label": column.get("label") or column.get("source_header") or "原始记录",
+                "values": item["values"],
+                "semantic_type": semantic_type,
+                "confidence": max(0.8, round(confidence, 3)),
+                "coverage": coverage,
+            })
+            selected_names.add(normalized)
+    return candidates
+
+
+def _expand_repeated_field_columns(
+    columns: list[dict[str, Any]], data_rows: list[list[str]], original_rows: list[list[str]]
+) -> tuple[list[dict[str, Any]], list[list[str]], list[list[str]]]:
+    """Append high-confidence repeated `field: value` fragments as new columns."""
+    candidates = find_repeated_field_candidates(columns, data_rows)
+    if not candidates:
+        return columns, data_rows, original_rows
+    # Process from right to left so insertion offsets do not change source indexes.
+    for candidate in sorted(candidates, key=lambda item: item["source_index"], reverse=True):
+        source_index = int(candidate["source_index"])
+        insert_at = source_index + 1
+        new_column = {
+            "key": "",
+            "label": candidate["label"],
+            "source_header": candidate["label"],
+            "semantic_type": candidate["semantic_type"],
+            "confidence": candidate["confidence"],
+            "derived_from": candidate["source_label"],
+        }
+        columns = columns[:insert_at] + [new_column] + columns[insert_at:]
+        data_rows = [
+            row[:insert_at] + [candidate["values"][row_index]] + row[insert_at:]
+            for row_index, row in enumerate(data_rows)
+        ]
+        original_rows = [
+            row[:insert_at] + [candidate["values"][row_index]] + row[insert_at:]
+            for row_index, row in enumerate(original_rows)
+        ]
     return columns, data_rows, original_rows
 
 
@@ -587,10 +725,32 @@ def _build_parsed_table(
             break
     if not cleaned_rows:
         raise CustomerTableError("表格里没有数据行")
-    max_width = max(len(row) for row in cleaned_rows)
-    truncated_headers = list(headers[:MAX_COLUMNS])
-    if len(truncated_headers) < max_width:
-        truncated_headers.extend([""] * (max_width - len(truncated_headers)))
+    max_width = min(MAX_COLUMNS, max([len(headers)] + [len(row) for row in cleaned_rows]))
+    padded_headers = list(headers[:max_width]) + [""] * max(0, max_width - len(headers))
+    # Excel often reports extra formatted columns. Keep every labelled column,
+    # plus any column with a value, but discard trailing columns that are empty
+    # in both the header and all imported rows.
+    populated_indices = [
+        index for index in range(max_width)
+        if padded_headers[index].strip() or any(
+            index < len(row) and row[index].strip() for row in cleaned_rows
+        )
+    ]
+    empty_indices = [
+        index for index in range(max_width)
+        if index not in populated_indices
+    ]
+    # A formatted spreadsheet may contain many unused trailing columns. Keep a
+    # small pair of clearly-labelled reserve columns for later entry, but avoid
+    # importing every blank formatting column as a meaningless field.
+    active_indices = sorted(populated_indices + empty_indices[:MAX_EMPTY_COLUMNS_TO_PRESERVE])
+    if not active_indices:
+        raise CustomerTableError("表格里没有可识别的列")
+    truncated_headers = [padded_headers[index] for index in active_indices]
+    cleaned_rows = [
+        [row[index] if index < len(row) else "" for index in active_indices]
+        for row in cleaned_rows
+    ]
     return ParsedTable(
         title=title or Path(filename).stem,
         sheet_name=sheet_name or "",
@@ -625,6 +785,68 @@ def _cell_issue(column: dict[str, Any], value: str) -> Optional[str]:
     if semantic_type in ("amount", "number", "percentage") and _numeric_value(value.replace("%", "")) is None:
         return "该值无法按已识别列的数值格式解析"
     return None
+
+
+def is_uncertainty_actionable(
+    column: Optional[dict[str, Any]], cells: dict[str, str], item: dict[str, Any]
+) -> bool:
+    """Return whether a stored AI review item still needs a human decision."""
+    if column is None:
+        return True
+    reason = str(item.get("reason") or "")
+    generated_reason = reason == "AI 对该列含义的置信度较低，需要人工确认" or reason.startswith("该值无法按已识别列")
+    if not generated_reason:
+        return True
+    key = str(item.get("column_key") or "")
+    value = normalize_text(cells.get(key, ""))
+    if not value:
+        return False
+    return bool(_cell_issue(column, value)) or float(column.get("confidence") or 0) < 0.65
+
+
+def refresh_existing_table_schema(
+    columns: list[dict[str, Any]],
+    row_cells: list[dict[str, str]],
+    row_uncertainties: list[list[dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    """Apply safer header inference to a previously imported customer table.
+
+    This migration is deliberately conservative: user-created columns and
+    labels are preserved, while low-confidence legacy classifications and the
+    resulting false-positive review flags are repaired from the stored header
+    and cell values.
+    """
+    refreshed_columns: list[dict[str, Any]] = []
+    for column in columns:
+        refreshed = dict(column)
+        source_header = normalize_text(refreshed.get("source_header") or "")
+        if source_header and not refreshed.get("is_extra"):
+            values = [normalize_text(cells.get(str(refreshed.get("key")), "")) for cells in row_cells]
+            semantic_type, confidence = infer_column_type(source_header, values)
+            if confidence >= 0.65:
+                refreshed["semantic_type"] = semantic_type
+                refreshed["confidence"] = round(confidence, 3)
+        refreshed_columns.append(refreshed)
+
+    columns_by_key = {str(column.get("key")): column for column in refreshed_columns}
+    refreshed_uncertainties: list[list[dict[str, Any]]] = []
+    for cells, uncertain_items in zip(row_cells, row_uncertainties):
+        refreshed_items: list[dict[str, Any]] = []
+        for original_item in uncertain_items or []:
+            item = dict(original_item)
+            column_key = str(item.get("column_key") or "")
+            column = columns_by_key.get(column_key)
+            reason = str(item.get("reason") or "")
+            generated_reason = reason == "AI 对该列含义的置信度较低，需要人工确认" or reason.startswith("该值无法按已识别列")
+            if column and generated_reason:
+                value = normalize_text(cells.get(column_key, ""))
+                issue = _cell_issue(column, value) if value else None
+                if not is_uncertainty_actionable(column, cells, item):
+                    continue
+                item["reason"] = issue or "AI 对该列含义的置信度较低，需要人工确认"
+            refreshed_items.append(item)
+        refreshed_uncertainties.append(refreshed_items)
+    return refreshed_columns, refreshed_uncertainties
 
 
 def _build_row_records(
@@ -673,6 +895,9 @@ async def analyze_table(
     columns = _build_columns(parsed.headers, parsed.data_rows)
     columns, data_rows, original_rows = _expand_embedded_columns(
         columns, parsed.data_rows, parsed.original_rows
+    )
+    columns, data_rows, original_rows = _expand_repeated_field_columns(
+        columns, data_rows, original_rows
     )
     columns = _assign_column_keys(columns)
     _apply_template(columns, template_columns)

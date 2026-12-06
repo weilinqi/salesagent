@@ -20,9 +20,13 @@ from app.services.customer_tables import (
     MAX_UPLOAD_BYTES,
     CustomerTableError,
     analyze_table,
+    find_repeated_field_candidates,
+    is_uncertainty_actionable,
+    refresh_existing_table_schema,
 )
 
 router = APIRouter(prefix="/customer-tables", tags=["客户管理"])
+DEFAULT_PAGE_SIZE = 5
 
 
 class CustomerColumnResponse(BaseModel):
@@ -31,6 +35,7 @@ class CustomerColumnResponse(BaseModel):
     source_header: Optional[str] = None
     semantic_type: str = "text"
     confidence: float = 0.0
+    derived_from: Optional[str] = None
 
 
 class UncertainItemResponse(BaseModel):
@@ -126,11 +131,15 @@ def _owned_row(db: Session, table_id: str, row_id: str, user_id: str) -> Custome
 
 
 def _uncertain_count(table: CustomerTable) -> int:
+    columns_by_key = {str(column.get("key")): column for column in (table.columns or [])}
     return sum(
         1
         for row in table.rows
         for item in (row.uncertain or [])
         if not item.get("reviewed", False)
+        and is_uncertainty_actionable(
+            columns_by_key.get(str(item.get("column_key") or "")), row.cells or {}, item
+        )
     )
 
 
@@ -174,6 +183,25 @@ def _detail(table: CustomerTable, page: int, page_size: int, search: str = "") -
         page=page,
         page_size=page_size,
     )
+
+
+def _refresh_legacy_table_schema(db: Session, table: CustomerTable) -> None:
+    """Repair deterministic recognition issues in tables imported before parser updates."""
+    rows = list(table.rows)
+    columns, uncertainties = refresh_existing_table_schema(
+        list(table.columns or []),
+        [dict(row.cells or {}) for row in rows],
+        [list(row.uncertain or []) for row in rows],
+    )
+    changed = columns != (table.columns or [])
+    for row, uncertain in zip(rows, uncertainties):
+        if uncertain != (row.uncertain or []):
+            row.uncertain = uncertain
+            changed = True
+    if changed:
+        table.columns = columns
+        db.commit()
+        db.refresh(table)
 
 
 def _validate_cells(table: CustomerTable, cells: dict[str, str]) -> dict[str, str]:
@@ -225,6 +253,8 @@ async def list_customer_tables(
     tables = db.query(CustomerTable).filter(
         CustomerTable.user_id == current_user.id
     ).order_by(CustomerTable.updated_at.desc(), CustomerTable.created_at.desc()).all()
+    for table in tables:
+        _refresh_legacy_table_schema(db, table)
     return [_summary(table) for table in tables]
 
 
@@ -274,19 +304,20 @@ async def import_customer_table(
     db.add(table)
     db.commit()
     db.refresh(table)
-    return _detail(table, page=1, page_size=50)
+    return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
 
 
 @router.get("/{table_id}", response_model=CustomerTableDetail)
 async def get_customer_table(
     table_id: str,
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
+    page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=200),
     search: str = Query("", max_length=200),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     table = _owned_table(db, table_id, current_user.id)
+    _refresh_legacy_table_schema(db, table)
     return _detail(table, page=page, page_size=page_size, search=search)
 
 
@@ -412,7 +443,49 @@ async def add_customer_column(
         row.cells = cells
     db.commit()
     db.refresh(table)
-    return _detail(table, page=1, page_size=200)
+    return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
+
+
+@router.post("/{table_id}/columns/derive-repeated-fields", response_model=CustomerTableDetail)
+async def derive_repeated_customer_fields(
+    table_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Turn strongly repeated `field: value` snippets into editable columns."""
+    table = _owned_table(db, table_id, current_user.id)
+    columns = list(table.columns or [])
+    rows = list(table.rows)
+    data_rows = [
+        [str((row.cells or {}).get(str(column.get("key")), "")) for column in columns]
+        for row in rows
+    ]
+    candidates = find_repeated_field_candidates(columns, data_rows)
+    if not candidates:
+        return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
+
+    available_slots = max(0, 80 - len(columns))
+    for candidate in candidates[:available_slots]:
+        key = f"col_{uuid.uuid4().hex[:12]}"
+        columns.append({
+            "key": key,
+            "label": candidate["label"],
+            "source_header": candidate["label"],
+            "semantic_type": candidate["semantic_type"],
+            "confidence": candidate["confidence"],
+            "derived_from": candidate["source_label"],
+        })
+        for row, value in zip(rows, candidate["values"]):
+            cells = dict(row.cells or {})
+            cells[key] = value
+            row.cells = cells
+            original_cells = dict(row.original_cells or {})
+            original_cells[key] = value
+            row.original_cells = original_cells
+    table.columns = columns
+    db.commit()
+    db.refresh(table)
+    return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
 
 
 @router.patch("/{table_id}/columns/{column_key}", response_model=CustomerTableSummary)
