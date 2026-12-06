@@ -227,6 +227,16 @@ const api = {
   },
 
   /**
+   * 上报对话页实际停留秒数（暂停不计）。后端取最大值，重复上报不会算重。
+   */
+  async reportTimer(sessionId: string, seconds: number, pausedSeconds = 0): Promise<void> {
+    await axios.post(`${API_BASE}/practice/sessions/${sessionId}/timer`, {
+      seconds,
+      paused_seconds: pausedSeconds,
+    })
+  },
+
+  /**
    * 读取对练推进状态（阶段/槽位/覆盖率/结单结果）
    */
   async getDealState(sessionId: string): Promise<DealProgress> {

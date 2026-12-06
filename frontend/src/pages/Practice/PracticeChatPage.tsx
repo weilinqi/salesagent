@@ -138,6 +138,59 @@ const PracticeChatPage = () => {
   const [isForceEnding, setIsForceEnding] = useState(false)
   const [forceEnded, setForceEnded] = useState(false)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const [timerPaused, setTimerPaused] = useState(false)
+  const elapsedRef = useRef(0)
+  const lastReportedRef = useRef(0)
+  const sessionActive = currentSession?.status !== 'completed' && !forceEnded
+
+  useEffect(() => {
+    elapsedRef.current = elapsedSeconds
+  }, [elapsedSeconds])
+
+  // 计时：只在会话进行中且未暂停时累加（暂停期间说话也不计入）
+  useEffect(() => {
+    if (!sessionActive || timerPaused) return
+    // 非浏览器环境（如前端单测）不启动计时器，避免定时器无人清理
+    if (typeof document === 'undefined') return
+    const timer = setInterval(() => setElapsedSeconds((value) => value + 1), 1000)
+    return () => clearInterval(timer)
+  }, [sessionActive, timerPaused])
+
+  // 每 30 秒上报一次，避免切换页面或崩溃丢数据
+  useEffect(() => {
+    const sessionId = currentSession?.id
+    if (!sessionId) return
+    if (elapsedSeconds < 30 || elapsedSeconds - lastReportedRef.current < 30) return
+    lastReportedRef.current = elapsedSeconds
+    void api.reportTimer(sessionId, elapsedSeconds).catch(() => {})
+  }, [elapsedSeconds, currentSession?.id])
+
+  // 暂停瞬间上报一次
+  useEffect(() => {
+    const sessionId = currentSession?.id
+    if (!sessionId || !timerPaused || elapsedRef.current <= 0) return
+    void api.reportTimer(sessionId, elapsedRef.current).catch(() => {})
+  }, [timerPaused, currentSession?.id])
+
+  // 离开页面时兜底上报
+  useEffect(() => {
+    const sessionId = currentSession?.id
+    return () => {
+      if (!sessionId) return
+      if (elapsedRef.current > 0) void api.reportTimer(sessionId, elapsedRef.current).catch(() => {})
+    }
+  }, [currentSession?.id])
+
+  const formatClock = (totalSeconds: number) => {
+    const value = Math.max(0, Math.floor(totalSeconds))
+    const hours = Math.floor(value / 3600)
+    const minutes = Math.floor((value % 3600) / 60)
+    const seconds = value % 60
+    const mm = String(minutes).padStart(2, '0')
+    const ss = String(seconds).padStart(2, '0')
+    return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`
+  }
   const targetSessionId = searchParams.get('sessionId') || currentSession?.id || null
   const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -754,8 +807,21 @@ const PracticeChatPage = () => {
 
       {/* 底部工具条：结束类操作都放这里 */}
       <div className="bg-white border-t border-gray-200 px-4 py-3 flex justify-between items-center">
-        <div className="text-sm text-gray-500">
-          {currentSession?.status === 'completed' || forceEnded ? '历史对话 · 已结束' : '对练进行中'}
+        <div className="flex items-center gap-3 text-sm text-gray-500">
+          <span>{sessionActive ? '对练进行中' : '历史对话 · 已结束'}</span>
+          {sessionActive && (
+            <span className="flex items-center gap-2">
+              <span className="font-mono tabular-nums text-gray-700">{formatClock(elapsedSeconds)}</span>
+              <button
+                type="button"
+                onClick={() => setTimerPaused((value) => !value)}
+                title={timerPaused ? '继续计时' : '暂停计时，暂停期间不计入练习时长'}
+                className="rounded-md border border-gray-300 px-2 py-0.5 text-xs text-gray-600 transition-colors hover:bg-gray-50"
+              >
+                {timerPaused ? '▶ 继续' : '⏸ 暂停'}
+              </button>
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           {dealClosingReady && (

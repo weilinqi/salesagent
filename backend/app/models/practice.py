@@ -77,6 +77,19 @@ class PracticeDealState(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class PracticeTimer(Base):
+    """对练计时：记录学员在对话页实际停留的秒数（暂停不计）。
+
+    单独成表的原因同上：项目靠 create_all 建表，新表自动生效，加列不会。
+    """
+    __tablename__ = "practice_timers"
+
+    session_id = Column(String(36), ForeignKey("practice_sessions.id"), primary_key=True)
+    seconds = Column(Integer, default=0)
+    paused_seconds = Column(Integer, default=0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class PracticeMessage(Base):
     """Practice message model"""
     __tablename__ = "practice_messages"

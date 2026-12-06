@@ -11,6 +11,8 @@ from app.models.guide import UserGuideProgress
 from app.models.practice import (
     Scenario,
     PracticeSession,
+    PracticeDealState,
+    PracticeTimer,
     PracticeMessage,
     AIClientRole,
     PracticeSummary,
@@ -28,6 +30,8 @@ __all__ = [
     "UserGuideProgress",
     "Scenario",
     "PracticeSession",
+    "PracticeDealState",
+    "PracticeTimer",
     "PracticeMessage",
     "AIClientRole",
     "PracticeSummary",

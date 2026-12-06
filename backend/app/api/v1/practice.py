@@ -351,6 +351,40 @@ async def reopen_milestone_endpoint(session_id: UUID, milestone_id: str,
         raise HTTPException(status_code=400, detail=str(error)) from None
 
 
+class TimerReport(BaseModel):
+    """前端上报的累计计时（秒）。暂停时间不计入 seconds。"""
+    seconds: int = 0
+    paused_seconds: int = 0
+
+
+@router.post("/sessions/{session_id}/timer")
+async def report_practice_timer(session_id: UUID, payload: TimerReport,
+                               db: Session = Depends(get_db)):
+    """上报对话页实际停留秒数。
+
+    前端每 30 秒上报一次，取「历史最大值」而不是累加，
+    这样重复上报、页面刷新都不会把时长算重。
+    """
+    from app.models.practice import PracticeTimer
+
+    session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+
+    seconds = max(0, min(int(payload.seconds or 0), 86400))
+    paused = max(0, min(int(payload.paused_seconds or 0), 86400))
+
+    timer = db.query(PracticeTimer).filter(PracticeTimer.session_id == str(session_id)).first()
+    if timer is None:
+        timer = PracticeTimer(session_id=str(session_id), seconds=seconds, paused_seconds=paused)
+        db.add(timer)
+    else:
+        timer.seconds = max(int(timer.seconds or 0), seconds)
+        timer.paused_seconds = max(int(timer.paused_seconds or 0), paused)
+    db.commit()
+    return {"session_id": str(session_id), "seconds": int(timer.seconds or 0)}
+
+
 @router.post("/sessions/{session_id}/end")
 async def end_session(session_id: UUID, payload: EndSessionRequest | None = None,
                       db: Session = Depends(get_db)):
