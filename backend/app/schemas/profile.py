@@ -58,8 +58,18 @@ class UserStatsResponse(BaseModel):
     """Practice statistics summary"""
     total_practice_sessions: int
     total_practice_time: int  # minutes
-    average_scores: dict  # { dimension: score }
+    average_scores: dict  # { dimension: score } 0-100
     recent_improvement: float  # percentage change
     strongest_skill: str
     weakest_skill: str
     phase_progress: dict  # { phase: completed_count }
+    # 画像增强字段
+    total_practice_seconds: int = 0
+    display_scores: dict = {}         # { dimension: 1-10 }
+    dimensions: list = []             # [{key,label,weight,description}]
+    explanations: dict = {}           # { dimension: 一句话说明 }
+    strongest_text: str = ''          # 最强项具象描述
+    weakest_text: str = ''            # 待提升具象描述
+    samples: int = 0                  # 参与评分的已完成的场次
+    window_days: int = 0              # 0 表示不限时间
+    note: str = ''                    # 口径说明

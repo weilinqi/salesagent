@@ -11,6 +11,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 
 import type { DealProgress } from './DealProgressPanel'
+import type { PracticeTopic } from '../../../api/practice'
 
 export interface PracticeGuidance {
   phase: string
@@ -50,6 +51,9 @@ interface Props {
   pendingEvent?: PendingEvent | null
   /** 撤销入口：点错了可以把里程碑改回"未完成" */
   undoAction?: { label: string; onClick: () => void } | null
+  /** 访前准备生成的话题卡（我的问题清单） */
+  topics?: PracticeTopic[]
+  onToggleTopic?: (topicId: string, answered: boolean) => void
   collapsed: boolean
   onToggleCollapse: () => void
   className?: string
@@ -84,9 +88,9 @@ function SectionToggle({
 
 export default function PracticeSidebar({
   deal, guidance, materials, status, statusError, statusDurationMs,
-  pendingEvent, undoAction, collapsed, onToggleCollapse, className = '',
+  pendingEvent, undoAction, topics, onToggleTopic, collapsed, onToggleCollapse, className = '',
 }: Props) {
-  const [openSection, setOpenSection] = useState<'gaps' | 'facts' | 'refs' | null>(null)
+  const [openSection, setOpenSection] = useState<'topics' | 'gaps' | 'facts' | 'refs' | null>('topics')
   const [showProgressDetail, setShowProgressDetail] = useState(false)
 
   const closingResult = deal?.closing?.result || null
@@ -308,6 +312,53 @@ export default function PracticeSidebar({
 
       {/* ③ 折叠区：备查 */}
       <div className="space-y-1.5">
+        {(topics?.length || 0) > 0 && (
+          <>
+            <SectionToggle
+              open={openSection === 'topics'}
+              label={`我的问题清单（${topics?.filter((item) => item.answered).length || 0}/${topics?.length}）`}
+              onClick={() => setOpenSection(openSection === 'topics' ? null : 'topics')}
+            />
+            {openSection === 'topics' && (
+              <div className="space-y-1 rounded-lg bg-white p-2">
+                {(topics || []).map((topic) => (
+                  <button
+                    key={topic.id}
+                    type="button"
+                    onClick={() => onToggleTopic?.(topic.id, !topic.answered)}
+                    title={topic.why || '勾选表示已经问过'}
+                    className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-gray-50"
+                  >
+                    <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
+                      topic.answered
+                        ? 'border-emerald-500 bg-emerald-500 text-white'
+                        : 'border-gray-300 text-transparent'
+                    }`}>
+                      ✓
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-1">
+                        <span className={`rounded px-1 text-[10px] ${
+                          topic.stage === 'I' ? 'bg-amber-100 text-amber-700'
+                            : topic.stage === 'N' ? 'bg-purple-100 text-purple-700'
+                              : topic.stage === 'P' ? 'bg-blue-100 text-blue-700'
+                                : 'bg-gray-100 text-gray-600'
+                        }`}>{topic.stage}</span>
+                        <span className={`truncate text-[11px] ${topic.answered ? 'text-gray-400 line-through' : 'text-gray-700'}`}>
+                          {topic.question}
+                        </span>
+                        {topic.priority === 'must' && !topic.answered && (
+                          <span className="text-[10px] text-rose-500">必问</span>
+                        )}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
         <SectionToggle
           open={openSection === 'gaps'}
           label={`必问清单（还差 ${pendingSlots.length} 项）`}

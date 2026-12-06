@@ -39,10 +39,16 @@ async def get_user_profile(
 
     total_sessions = len(sessions)
     total_messages = sum(s.message_count or 0 for s in sessions)
-    total_duration = sum(
-        (s.ended_at - s.started_at).seconds / 60 if s.started_at and s.ended_at else 0
-        for s in sessions
-    )
+    from app.models.practice import PracticeTimer
+
+    user_session_ids_for_time = [s.id for s in sessions]
+    total_duration = 0
+    if user_session_ids_for_time:
+        total_duration = sum(
+            int(timer.seconds or 0) for timer in db.query(PracticeTimer).filter(
+                PracticeTimer.session_id.in_(user_session_ids_for_time)
+            ).all()
+        ) // 60
 
     # Get recent scores — PracticeSummary 没有 user_id 列，只能通过 session 关联
     user_session_ids = [s.id for s in sessions]
@@ -104,65 +110,104 @@ async def get_user_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    """练习统计口径：
+
+    - 练习次数 / 时长：统计全部会话（含中途退出）
+    - 能力分数：只统计「已完成 + 有报告」的会话（中途退出会失真）
     """
-    Get user practice statistics summary
-    """
-    # Last 30 days sessions
-    thirty_days_ago = datetime.utcnow() - timedelta(days=30)
-    recent_sessions = db.query(PracticeSession).filter(
-        PracticeSession.user_id == current_user.id,
-        PracticeSession.created_at >= thirty_days_ago
-    ).all()
+    from app.models.practice import PracticeDealState, PracticeReport, PracticeTimer
+    from app.services.analytics import scores as score_rules
 
     all_sessions = db.query(PracticeSession).filter(
         PracticeSession.user_id == current_user.id
     ).all()
+    session_ids = [s.id for s in all_sessions]
 
-    # Calculate stats
-    total_time = 0
-    for s in recent_sessions:
-        if s.started_at and s.ended_at:
-            total_time += (s.ended_at - s.started_at).seconds / 60
+    # 时长：读计时表（暂停时间不计入）
+    total_seconds = 0
+    if session_ids:
+        timers = db.query(PracticeTimer).filter(
+            PracticeTimer.session_id.in_(session_ids)
+        ).all()
+        total_seconds = sum(int(t.seconds or 0) for t in timers)
 
-    # Get summary data — PracticeSummary 没有 user_id 列，通过 session 关联
-    user_session_ids = [s.id for s in all_sessions]
-    if user_session_ids:
-        recent_summaries = (
-            db.query(PracticeSummary)
-            .filter(PracticeSummary.session_id.in_(user_session_ids))
-            .order_by(PracticeSummary.created_at.desc())
-            .limit(20)
+    completed_ids = [s.id for s in all_sessions if s.status == 'completed']
+    reports = {}
+    deal_states = {}
+    if completed_ids:
+        for report in (
+            db.query(PracticeReport)
+            .filter(PracticeReport.session_id.in_(completed_ids))
+            .order_by(PracticeReport.created_at.asc())
             .all()
-        )
-    else:
-        recent_summaries = []
+        ):
+            reports[report.session_id] = report
+        for state in db.query(PracticeDealState).filter(
+            PracticeDealState.session_id.in_(completed_ids)
+        ).all():
+            deal_states[state.session_id] = state
 
-    avg_scores = {}
-    if recent_summaries:
-        for dim in ['communication', 'persuasion', 'closing', 'spin']:
-            scores = [s.scores.get(dim, 0) for s in recent_summaries if s.scores.get(dim)]
-            avg_scores[dim] = round(sum(scores) / len(scores), 1) if scores else 0
-    else:
-        avg_scores = {'communication': 0, 'persuasion': 0, 'closing': 0, 'spin': 0}
+    per_session = []
+    for session_id in completed_ids:
+        report = reports.get(session_id)
+        if report is None:
+            continue
+        state = deal_states.get(session_id)
+        flags = (state.flags or {}) if state else {}
+        per_session.append(score_rules.compute_scores(
+            situation=report.communication_score,
+            problem=report.persuasion_score,
+            implication=report.closing_score,
+            need_payoff=report.spin_score,
+            coverage_pct=(state.coverage_pct or 0) if state else 0,
+            course_introduced=bool(flags.get('course_introduced')),
+            objection_raised=bool(flags.get('objection_raised')),
+            trial_agreed=bool(flags.get('trial_agreed')),
+            deal_result=(state.deal_result if state else None),
+        ))
 
-    avg_all = sum(avg_scores.values()) / len(avg_scores) if avg_scores else 0
-    strongest = max(avg_scores, key=avg_scores.get) if avg_scores and any(avg_scores.values()) else 'communication'
-    weakest = min(avg_scores, key=avg_scores.get) if avg_scores and any(avg_scores.values()) else 'closing'
+    if per_session:
+        average_scores = {
+            key: round(sum(item[key] for item in per_session) / len(per_session), 1)
+            for key in score_rules.DIMENSION_KEYS
+        }
+    else:
+        average_scores = {key: 0 for key in score_rules.DIMENSION_KEYS}
+
+    strongest, weakest = score_rules.pick_extremes(average_scores)
+    display_scores = {key: score_rules.to_ten(value) for key, value in average_scores.items()}
+    explanations = {
+        key: score_rules.explain(key, average_scores.get(key, 0))
+        for key in score_rules.DIMENSION_KEYS
+    }
+
+    note = f'能力分只统计已完成且有报告的 {len(per_session)} 场对练'
+    if 0 < len(per_session) < 3:
+        note += '；样本较少，仅供参考'
 
     return UserStatsResponse(
-        total_practice_sessions=len(recent_sessions),
-        total_practice_time=int(total_time),
-        average_scores=avg_scores,
-        recent_improvement=0,  # Would need historical comparison
+        total_practice_sessions=len(all_sessions),
+        total_practice_time=int(total_seconds // 60),
+        average_scores=average_scores,
+        recent_improvement=0,
         strongest_skill=strongest,
         weakest_skill=weakest,
         phase_progress={
-            'opening': len([s for s in recent_sessions if s.current_phase in ['discovery', 'needs', 'proposal', 'closing']]),
-            'discovery': len([s for s in recent_sessions if s.current_phase in ['needs', 'proposal', 'closing']]),
-            'needs': len([s for s in recent_sessions if s.current_phase in ['proposal', 'closing']]),
-            'proposal': len([s for s in recent_sessions if s.current_phase == 'closing']),
-            'closing': 0
-        }
+            'opening': len([s for s in all_sessions if s.current_phase in ['discovery', 'needs', 'proposal', 'closing']]),
+            'discovery': len([s for s in all_sessions if s.current_phase in ['needs', 'proposal', 'closing']]),
+            'needs': len([s for s in all_sessions if s.current_phase in ['proposal', 'closing']]),
+            'proposal': len([s for s in all_sessions if s.current_phase == 'closing']),
+            'closing': 0,
+        },
+        total_practice_seconds=total_seconds,
+        display_scores=display_scores,
+        dimensions=score_rules.DIMENSIONS,
+        explanations=explanations,
+        strongest_text=score_rules.describe(strongest, average_scores.get(strongest, 0), strength=True),
+        weakest_text=score_rules.describe(weakest, average_scores.get(weakest, 0), strength=False),
+        samples=len(per_session),
+        window_days=0,
+        note=note,
     )
 
 

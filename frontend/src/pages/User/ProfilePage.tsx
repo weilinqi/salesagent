@@ -34,6 +34,22 @@ const SKILL_LABELS: Record<string, string> = {
 const ProfilePage = () => {
   const { user, refreshUser } = useAuth()
   const [stats, setStats] = useState<UserStats | null>(null)
+
+  const formatDuration = (seconds?: number) => {
+    const total = Math.max(0, Math.floor(seconds || 0))
+    const hours = Math.floor(total / 3600)
+    const minutes = Math.floor((total % 3600) / 60)
+    const rest = total % 60
+    if (hours > 0) return `${hours} 小时 ${minutes} 分`
+    if (minutes > 0) return `${minutes} 分 ${rest} 秒`
+    return `${rest} 秒`
+  }
+
+  const dimLabel = (key?: string) => {
+    if (!key) return '-'
+    const dimension = stats?.dimensions?.find((item) => item.key === key)
+    return dimension?.label || SKILL_LABELS[key] || key
+  }
   const [recentSessions, setRecentSessions] = useState<SessionListItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -147,15 +163,16 @@ const ProfilePage = () => {
         {/* Stats Overview */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {[
-            { label: '练习次数', value: stats?.total_practice_sessions || 0, icon: '📝' },
-            { label: '练习时长', value: `${Math.floor((stats?.total_practice_time || 0) / 60)}h`, icon: '⏱️' },
-            { label: '最强项', value: SKILL_LABELS[stats?.strongest_skill || 'communication'], icon: '💪' },
-            { label: '待提升', value: SKILL_LABELS[stats?.weakest_skill || 'closing'], icon: '📈' }
+            { label: '练习次数', value: String(stats?.total_practice_sessions || 0), sub: '', icon: '📝' },
+            { label: '练习时长', value: formatDuration(stats?.total_practice_seconds || 0), sub: '', icon: '⏱️' },
+            { label: '最强项', value: dimLabel(stats?.strongest_skill), sub: stats?.strongest_text || '', icon: '💪' },
+            { label: '待提升', value: dimLabel(stats?.weakest_skill), sub: stats?.weakest_text || '', icon: '📈' }
           ].map((item, idx) => (
             <div key={idx} className="bg-white rounded-xl p-4 shadow-sm">
               <div className="text-2xl mb-1">{item.icon}</div>
               <p className="text-sm text-gray-500">{item.label}</p>
               <p className="text-lg font-semibold text-gray-900 mt-1">{item.value}</p>
+              {item.sub && <p className="mt-1 text-xs leading-snug text-gray-400 line-clamp-2">{item.sub}</p>}
             </div>
           ))}
         </div>
@@ -183,11 +200,15 @@ const ProfilePage = () => {
         <div className="bg-white rounded-xl p-6 shadow-sm">
           <h2 className="text-lg font-semibold text-gray-900 mb-2">自我评估</h2>
           <p className="text-sm text-gray-500 mb-4">
-            系统根据您的对练记录自动评估各项能力
+            系统根据您的对练记录自动评估各项能力（满分 10）
           </p>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            {Object.entries(SKILL_LABELS).map(([key, label]) => {
-              const score = stats?.average_scores?.[key as keyof typeof stats.average_scores] || 0
+            {(stats?.dimensions?.length
+              ? stats.dimensions.map((item) => [item.key, item.label] as const)
+              : Object.entries(SKILL_LABELS)
+            ).map(([key, label]) => {
+              const score = stats?.display_scores?.[key] || 0
+              const reason = stats?.explanations?.[key] || ''
               return (
                 <div
                   key={key}
@@ -200,14 +221,16 @@ const ProfilePage = () => {
                   <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
                     <div
                       className="h-full bg-primary rounded-full transition-all"
-                      style={{ width: `${score}%` }}
+                      style={{ width: `${score * 10}%` }}
                     />
                   </div>
-                  <p className="text-xs text-gray-400">满分 100</p>
+                  <p className="text-xs text-gray-400">满分 10</p>
+                  {reason && <p className="text-xs leading-snug text-gray-500 line-clamp-2">{reason}</p>}
                 </div>
               )
             })}
           </div>
+          {stats?.note && <p className="mt-4 text-xs text-gray-400">{stats.note}</p>}
         </div>
 
         {/* Recent Activity — 真实从 sessions-list 拉取，不再 hardcode */}

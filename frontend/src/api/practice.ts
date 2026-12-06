@@ -157,6 +157,16 @@ export interface PhaseSummary {
   suggestions: string[]
 }
 
+export interface PracticeTopic {
+  id: string
+  code: string
+  label: string
+  stage: 'S' | 'P' | 'I' | 'N'
+  priority: 'must' | 'should' | 'nice'
+  question: string
+  why: string
+  answered: boolean
+}
 const api = {
   /**
    * 获取场景列表
@@ -224,6 +234,16 @@ const api = {
    */
   async endSession(sessionId: string, result?: string): Promise<void> {
     await axios.post(`${API_BASE}/practice/sessions/${sessionId}/end`, result ? { result } : {})
+  },
+
+  /**
+   * 上报对话页实际停留秒数（暂停不计）。后端取最大值，重复上报不会算重。
+   */
+  async reportTimer(sessionId: string, seconds: number, pausedSeconds = 0): Promise<void> {
+    await axios.post(`${API_BASE}/practice/sessions/${sessionId}/timer`, {
+      seconds,
+      paused_seconds: pausedSeconds,
+    })
   },
 
   /**
@@ -321,6 +341,30 @@ const api = {
 
   async getSessionMessages(sessionId: string, signal?: AbortSignal): Promise<PracticeMessage[]> {
     const response = await axios.get(`${API_BASE}/practice/sessions/${sessionId}/messages`, { signal })
+    return response.data
+  },
+
+  /**
+   * 读取/生成会话的话题卡（已生成则直接返回，不重复生成）
+   */
+  async loadTopics(sessionId: string): Promise<PracticeTopic[]> {
+    const response = await axios.post(`${API_BASE}/practice/sessions/${sessionId}/topics/generate`)
+    return response.data.topics || []
+  },
+
+  /**
+   * 只读取话题卡（不触发生成）
+   */
+  async getTopics(sessionId: string): Promise<PracticeTopic[]> {
+    const response = await axios.get(`${API_BASE}/practice/sessions/${sessionId}/topics`)
+    return response.data.topics || []
+  },
+
+  /**
+   * 手动勾选/取消话题卡
+   */
+  async setTopicAnswered(topicId: string, answered: boolean): Promise<PracticeTopic> {
+    const response = await axios.patch(`${API_BASE}/practice/topics/${topicId}`, { answered })
     return response.data
   },
 

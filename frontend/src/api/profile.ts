@@ -37,14 +37,31 @@ export interface UserProfile {
   stats: UserProfileStats
 }
 
+export interface PracticeDimension {
+  key: string
+  label: string
+  weight: number
+  description: string
+}
+
 export interface UserStats {
   total_practice_sessions: number
   total_practice_time: number  // minutes
-  average_scores: Record<string, number>  // e.g. {communication: 80, persuasion: 75, ...}
+  average_scores: Record<string, number>  // 0-100
   recent_improvement: number  // percent
   strongest_skill: string
   weakest_skill: string
   phase_progress: Record<string, number>
+  // 画像增强字段
+  total_practice_seconds?: number
+  display_scores?: Record<string, number>   // 1-10
+  dimensions?: PracticeDimension[]
+  explanations?: Record<string, string>
+  strongest_text?: string
+  weakest_text?: string
+  samples?: number
+  window_days?: number
+  note?: string
 }
 
 const api = {
