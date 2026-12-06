@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { FormEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import customerTableApi from '../../api/customerTables'
+import FollowUpArchive from '../../components/business/customers/FollowUpArchive'
 import type {
   CustomerColumn,
   CustomerRow,
@@ -161,6 +162,7 @@ export default function CustomerManagementPage() {
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [showFollowUpArchive, setShowFollowUpArchive] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const utilityRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map())
   const dataRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map())
@@ -611,6 +613,16 @@ export default function CustomerManagementPage() {
             <p className="mt-1 text-sm text-gray-500">上传任意格式的客户表格，AI 自动识别列含义并生成可编辑网页表格。</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowFollowUpArchive(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-primary bg-white px-5 py-3 text-base font-semibold text-primary shadow-sm transition hover:bg-blue-50"
+            >
+              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m7 1a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h3l2-2h2l2 2h3a2 2 0 012 2v10z" />
+              </svg>
+              回访档案
+            </button>
             <input
               ref={fileInputRef}
               type="file"
@@ -634,6 +646,10 @@ export default function CustomerManagementPage() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-6">
+        {showFollowUpArchive ? (
+          <FollowUpArchive onBack={() => setShowFollowUpArchive(false)} />
+        ) : (
+          <>
         {notice && (
           <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800" role="status">
             {notice}
@@ -1004,6 +1020,8 @@ export default function CustomerManagementPage() {
                 </div>
               </section>
             )}
+          </>
+        )}
           </>
         )}
       </main>

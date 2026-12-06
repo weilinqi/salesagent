@@ -28,6 +28,16 @@ type PracticeProfileHistoryEntry = {
 
 const PROFILE_HISTORY_LIMIT = 20
 
+function limitProfileHistory(entries: PracticeProfileHistoryEntry[]) {
+  const counts: Partial<Record<PracticeProfileHistoryEntry['trainingMode'], number>> = {}
+  return entries.filter(entry => {
+    const count = counts[entry.trainingMode] || 0
+    if (count >= PROFILE_HISTORY_LIMIT) return false
+    counts[entry.trainingMode] = count + 1
+    return true
+  })
+}
+
 function profileHistoryKey(userId?: string) {
   return `sales-agent-practice-profile-history:${userId || 'anonymous'}`
 }
@@ -36,14 +46,14 @@ function readProfileHistory(userId?: string): PracticeProfileHistoryEntry[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(profileHistoryKey(userId)) || '[]')
     if (!Array.isArray(value)) return []
-    return value.filter((entry): entry is PracticeProfileHistoryEntry =>
+    return limitProfileHistory(value.filter((entry): entry is PracticeProfileHistoryEntry =>
       entry && typeof entry === 'object' &&
       typeof entry.id === 'string' && typeof entry.createdAt === 'string' && !Number.isNaN(Date.parse(entry.createdAt)) &&
       (entry.trainingMode === 'full' || entry.trainingMode === 'rejection' || entry.trainingMode === 'price_objection' || entry.trainingMode === 'follow_up') &&
       entry.profile && typeof entry.profile === 'object' &&
       ['industry', 'product', 'target', 'organization', 'needs', 'preferences', 'goal']
         .every(key => typeof entry.profile[key as keyof PreparationProfile] === 'string')
-    ).slice(0, PROFILE_HISTORY_LIMIT)
+    ))
   } catch {
     return []
   }
@@ -56,7 +66,7 @@ function saveProfileHistory(userId: string | undefined, profile: PreparationProf
     trainingMode,
     profile,
   }
-  const history = [entry, ...readProfileHistory(userId)].slice(0, PROFILE_HISTORY_LIMIT)
+  const history = limitProfileHistory([entry, ...readProfileHistory(userId)])
   try {
     localStorage.setItem(profileHistoryKey(userId), JSON.stringify(history))
   } catch {
@@ -76,7 +86,7 @@ const PracticePage = () => {
   const initialProfile: Partial<PreparationProfile> = {
     ...(previous?.customerContext?.preparation || {}),
     industry: previous?.customerContext?.industry || previous?.customerContext?.preparation?.industry || '',
-    target: previous?.investigationResult?.title || previous?.investigationResult?.name || previous?.customerContext?.preparation?.target || '',
+    target: previous?.customerContext?.preparation?.target || previous?.investigationResult?.title || '',
     organization: previous?.investigationResult?.company || previous?.customerContext?.preparation?.organization || '',
     needs: previous?.customerContext?.pain_points?.join('；') || previous?.customerContext?.preparation?.needs || '',
   }
@@ -101,7 +111,13 @@ const PracticePage = () => {
   const [showProfileHistory, setShowProfileHistory] = useState(false)
   const [showVoiceSelector, setShowVoiceSelector] = useState(false)
   const [preparationRevision, setPreparationRevision] = useState(0)
+  const [isLoadingFollowUp, setIsLoadingFollowUp] = useState(Boolean(source.tableId && source.rowId))
+  const [followUpBubbles, setFollowUpBubbles] = useState<string[]>(() => {
+    const saved = previous?.userContext?.follow_up_bubbles
+    return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : []
+  })
   const moduleTitle = trainingMode === 'follow_up' ? '回访与跟进' : trainingMode === 'rejection' ? '拒绝挽回' : trainingMode === 'price_objection' ? '价格异议处理' : '完整销售对练'
+  const moduleProfileHistory = profileHistory.filter(entry => entry.trainingMode === trainingMode)
   const [currentStep, setCurrentStep] = useState<Step>('select')
   const [isStarting, setIsStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
@@ -127,6 +143,7 @@ const PracticePage = () => {
     if (!template) return
     resetSession()
     setTrainingMode(mode)
+    setShowProfileHistory(false)
     selectScenario(template)
     setCurrentStep('configure')
     setStartError(null)
@@ -139,20 +156,24 @@ const PracticePage = () => {
   useEffect(() => {
     if (!source.tableId || !source.rowId) return
     let active = true
+    setIsLoadingFollowUp(true)
     organizeFollowUp({ table_id: source.tableId, row_id: source.rowId })
-      .then(({ profile }) => {
+      .then(({ profile, scripts }) => {
         if (!active) return
-        setDraft(current => ({ ...current,
+        setDraft({
           customer_name: profile.customer_name,
           target: profile.identity,
           product: profile.product,
           history_summary: profile.history_summary,
           current_progress: profile.current_progress,
           follow_up_expectation: profile.expectation,
-        }))
+          goal: profile.expectation,
+        })
+        setFollowUpBubbles(scripts.filter(script => Boolean(script.trim())))
         setPreparationRevision(value => value + 1)
       })
-      .catch(() => setStartError('客户信息整理失败，请直接补充下方信息后重试。'))
+      .catch(() => { if (active) setStartError('客户信息整理失败，请直接补充下方信息后重试。') })
+      .finally(() => { if (active) setIsLoadingFollowUp(false) })
     return () => { active = false }
   }, [source.tableId, source.rowId])
 
@@ -178,7 +199,12 @@ const PracticePage = () => {
       await startSession({
         customerContext: { training_mode: trainingMode, follow_up: trainingMode === 'follow_up', industry: profile.industry, scale: '', pain_points: profile.needs ? [profile.needs] : [], preparation: profile, preparation_background: background },
         investigationResult: previous?.investigationResult,
-        userContext: { ...(previous?.userContext || {}), sales_name: user?.full_name || user?.username || '销售员', practice_goals: [profile.goal] },
+        userContext: {
+          ...(previous?.userContext || {}),
+          ...(trainingMode === 'follow_up' && followUpBubbles.length ? { follow_up_bubbles: followUpBubbles } : {}),
+          sales_name: user?.full_name || user?.username || '销售员',
+          practice_goals: [profile.goal],
+        },
       })
       if (background?.search_key) {
         const session = usePracticeStore.getState().currentSession
@@ -286,6 +312,16 @@ const PracticePage = () => {
                       客户列表
                     </button>
                   )}
+                  {source.tableId && source.rowId && (
+                    <button
+                      type="button"
+                      onClick={() => window.open(`/api/v1/customer-tables/follow-up-archives/${source.tableId}/${source.rowId}/pdf`, '_blank', 'noopener,noreferrer')}
+                      className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600"
+                      title="已回访会显示完整纪要；尚未回访会显示回访建议"
+                    >
+                      回访纪要 PDF
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowVoiceSelector(true)}
@@ -315,12 +351,12 @@ const PracticePage = () => {
               </div>
               {showProfileHistory && (
                 <div id="practice-profile-history" className="mt-4 rounded-lg border border-blue-100 bg-blue-50/50 p-4" aria-label="历史填写记录">
-                  <h3 className="mb-3 text-sm font-semibold text-gray-800">历史填写</h3>
-                  {profileHistory.length === 0 ? (
-                    <p className="text-sm text-gray-500">还没有成功开始过的对练记录。</p>
+                  <h3 className="mb-3 text-sm font-semibold text-gray-800">{moduleTitle} · 历史填写</h3>
+                  {moduleProfileHistory.length === 0 ? (
+                    <p className="text-sm text-gray-500">当前模块还没有成功开始过的对练记录。</p>
                   ) : (
                     <ul className="space-y-2">
-                      {profileHistory.map(entry => (
+                      {moduleProfileHistory.map(entry => (
                         <li key={entry.id} className="flex flex-col gap-3 rounded-lg border bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
                           <div className="min-w-0">
                             <p className="truncate text-sm font-medium text-gray-900">
@@ -335,7 +371,6 @@ const PracticePage = () => {
                             type="button"
                             onClick={() => {
                               setDraft({ ...entry.profile })
-                              setTrainingMode(entry.trainingMode)
                               setPreparationRevision(value => value + 1)
                               setShowProfileHistory(false)
                               setStartError(null)
@@ -352,7 +387,8 @@ const PracticePage = () => {
               )}
             </div>
 
-            <CustomerPreparation key={preparationRevision} trainingMode={trainingMode} onProfileChange={setDraft} initialProfile={draft} onStart={startPractice} starting={isStarting} />
+            {isLoadingFollowUp ? <p role="status" className="rounded-lg bg-blue-50 p-4 text-sm text-blue-800">正在根据所选客户记录整理回访信息…</p> :
+              <CustomerPreparation key={preparationRevision} trainingMode={trainingMode} onProfileChange={setDraft} initialProfile={draft} onStart={startPractice} starting={isStarting} />}
             {showVoiceSelector && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="AI 声线选择">
               <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
                 <div className="mb-5 flex items-center justify-between gap-4">
