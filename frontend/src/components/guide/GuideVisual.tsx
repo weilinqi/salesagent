@@ -43,7 +43,7 @@ function PracticeVisual() {
       <div className="grid gap-2 lg:grid-cols-2">
         <div className="rounded-lg border border-emerald-200 bg-white p-3">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-emerald-800">自动背景调查</p>
+            <p className="text-xs font-semibold text-emerald-800">检索公开资料</p>
             <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700">自动触发</span>
           </div>
           <p className="mt-2 text-xs text-gray-600">价格模式会分别检索 A、B 和市场参考；找不到明确金额时保留用户填写内容，不自动编造。</p>

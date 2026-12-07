@@ -154,6 +154,14 @@ class PracticeSummary(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class PracticeFinalEvaluation(Base):
+    """Full SPIN feedback reused by the completed session, review and PDF."""
+    __tablename__ = "practice_final_evaluations"
+
+    session_id = Column(String(36), ForeignKey("practice_sessions.id", ondelete="CASCADE"), primary_key=True)
+    feedback = Column(JSON, nullable=False)
+
+
 class PracticeReport(Base):
     """Practice report model"""
     __tablename__ = "practice_reports"

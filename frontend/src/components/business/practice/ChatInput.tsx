@@ -13,6 +13,7 @@ interface ChatInputProps {
   onAudioChunk?: (chunk: Uint8Array) => void
   onStopPlayback?: () => void
   isDisabled?: boolean
+  disabledHint?: string
   isSending?: boolean
   isPlayingAudio?: boolean
 }
@@ -24,6 +25,7 @@ const ChatInput = ({
   onAudioChunk,
   onStopPlayback,
   isDisabled = false,
+  disabledHint = '对练已结束',
   isSending = false,
   isPlayingAudio = false
 }: ChatInputProps) => {
@@ -115,7 +117,7 @@ const ChatInput = ({
             value={message}
             onChange={handleChange}
             onKeyDown={handleKeyDown}
-            placeholder={isDisabled ? '对练已结束' : '输入消息或按住麦克风说话...'}
+            placeholder={isDisabled ? disabledHint : '输入消息或按住麦克风说话...'}
             disabled={isDisabled || isSending}
             rows={1}
             className={`
@@ -182,6 +184,7 @@ const ChatInput = ({
 
             {/* Text send button */}
             <button
+              aria-label="发送消息"
               onClick={handleSend}
               disabled={!canSend}
               className={`

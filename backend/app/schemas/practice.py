@@ -2,7 +2,7 @@
 Practice module - Pydantic schemas
 """
 from pydantic import BaseModel, Field
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Literal
 from uuid import UUID
 from datetime import datetime
 
@@ -61,9 +61,19 @@ class RoleConfig(BaseModel):
 
 
 # Session schemas
+class PreparedTopic(BaseModel):
+    code: str = Field(min_length=1, max_length=40)
+    label: str = Field(min_length=1, max_length=40)
+    stage: Literal["S", "P", "I", "N"]
+    priority: Literal["must", "should", "nice"]
+    question: str = Field(min_length=1, max_length=120)
+    why: str = Field(default="", max_length=80)
+
+
 class SessionCreate(BaseModel):
     """Create practice session schema"""
     scenario_id: UUID
+    prepared_topics: List[PreparedTopic] = Field(default_factory=list, max_length=10)
     role_config: RoleConfig
     customer_context: Optional[dict] = None  # SPIN客户背景信息（行业、规模、痛点）
     investigation_result: Optional[dict] = None  # AI调查的客户详细信息

@@ -180,10 +180,11 @@ async def analyze_session(session_id: str) -> dict[str, Any] | None:
             # 否则已经问到的信息会凭空清零（看板覆盖率先涨后掉）
             state = dict(load_state(session_id) or {})
         if not state:
+            profile = (info.get('customer_context') or {}).get('preparation') or {}
             state = deal_state.new_state(
                 resolve_template_id(
                     deal_state.extract_grade_token(info.get("customer_grade") or ""),
-                    str((info.get("customer_context") or {}).get("preparation") or ""),
+                    profile.get("grade") or str(profile),
                 )
             )
 

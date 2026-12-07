@@ -127,6 +127,12 @@ const api = {
     return response.data
   },
 
+  async getPracticeProfile(tableId: string, rowId: string, signal: AbortSignal) {
+    const { data } = await axios.get<{ table_name: string; profile: import('../components/business/practice/CustomerPreparation').PreparationProfile }>(
+      `${API_BASE}/${tableId}/rows/${rowId}/practice-profile`, { signal })
+    return data
+  },
+
   async getTable(
     tableId: string,
     page = 1,

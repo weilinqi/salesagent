@@ -50,14 +50,6 @@ export interface KnowledgeSearchResponse {
   notices?: string[]
 }
 
-export interface SpinQuestions {
-  situation_questions: string[]
-  problem_questions: string[]
-  implication_questions: string[]
-  need_payoff_questions: string[]
-  context_used: string[]
-}
-
 const api = {
   /**
    * Get knowledge base statistics (FR-3)
@@ -95,18 +87,6 @@ const api = {
    */
   async search(query: string, top_k: number = 5, mode: SearchMode = 'local', signal?: AbortSignal): Promise<KnowledgeSearchResponse> {
     const response = await axios.post(`${API_BASE}/search`, { query, top_k, mode }, { signal })
-    return response.data
-  },
-
-  /**
-   * Generate SPIN questions for customer context
-   */
-  async generateSpinQuestions(request: {
-    customer_industry: string
-    customer_scale: string
-    pain_points: string[]
-  }): Promise<SpinQuestions> {
-    const response = await axios.post(`${API_BASE}/spin/questions`, request)
     return response.data
   },
 

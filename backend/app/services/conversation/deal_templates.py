@@ -57,12 +57,12 @@ def _slot(key: str, label: str, level: str, stage: str, ask: str, hint: str = ""
 # ---------------------------------------------------------------------------
 
 COMMON_SLOTS: list[SlotDef] = [
-    _slot("parent_role", "家长身份", RECOMMENDED, "opening",
-          "您是孩子妈妈吧？平时主要是您管学习吗？", "爸爸/妈妈/祖辈/其他监护人"),
+    _slot("parent_role", "沟通对象身份", RECOMMENDED, "opening",
+          "平时谁参与安排课后学习？", "爸爸/妈妈/祖辈/其他监护人"),
     _slot("student_grade", "孩子年级", REQUIRED, "discovery",
-          "孩子现在初几了？", "年级或年级段，如 小学三年级 / 初二 / 高二"),
+          "现在就读哪个年级？", "年级或年级段，如 小学三年级 / 初二 / 高二"),
     _slot("student_school", "就读学校", REQUIRED, "discovery",
-          "孩子在哪个学校？公办还是民办的？", "学校名称，以及公办/民办"),
+          "目前就读哪所学校？", "学校名称，以及公办/民办"),
     _slot("weak_subjects", "薄弱科目", REQUIRED, "discovery",
           "目前哪几科最吃力？", "学科名称，多个用顿号分隔"),
     _slot("target_subject", "想补的科目", REQUIRED, "discovery",
@@ -76,7 +76,7 @@ COMMON_SLOTS: list[SlotDef] = [
     _slot("existing_tutoring", "是否已在别处补", REQUIRED, "discovery",
           "现在有在外面补课吗？", "机构名、科目，或明确说没有"),
     _slot("decision_maker", "谁拍板", REQUIRED, "solution",
-          "这个事是您定还是需要和孩子爸爸商量？", "谁做最终决定"),
+          "选择课程还需要和谁一起商量？", "谁做最终决定"),
     _slot("budget_range", "预算区间", REQUIRED, "solution",
           "您这边一学期大概考虑多少预算？", "金额区间，保留原始数字"),
     _slot("preferred_format", "班型偏好", REQUIRED, "solution",

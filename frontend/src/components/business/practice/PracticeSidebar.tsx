@@ -11,7 +11,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 
 import type { DealProgress } from './DealProgressPanel'
-import type { PracticeTopic } from '../../../api/practice'
+import type { CustomerContext, PracticeTopic } from '../../../api/practice'
 
 export interface PracticeGuidance {
   phase: string
@@ -40,6 +40,7 @@ export interface PendingEvent {
 }
 
 interface Props {
+  profile?: CustomerContext['preparation']
   deal: DealProgress | null
   guidance: PracticeGuidance | null
   /** 「资料」按钮等由页面传入，避免这里依赖知识库组件 */
@@ -61,8 +62,8 @@ interface Props {
 
 const CLOSE_HEADLINES: Record<string, string> = {
   won: '已经谈成了，可以结束对练',
-  lost_explicit: '家长已明确拒绝，可以结束对练',
-  lost_soft: '家长还在犹豫，可以结束并记录跟进',
+  lost_explicit: '对方已明确拒绝，可以结束对练',
+  lost_soft: '对方还在犹豫，可以结束并记录跟进',
 }
 
 const CLOSE_TONES: Record<string, string> = {
@@ -87,7 +88,7 @@ function SectionToggle({
 }
 
 export default function PracticeSidebar({
-  deal, guidance, materials, status, statusError, statusDurationMs,
+  profile, deal, guidance, materials, status, statusError, statusDurationMs,
   pendingEvent, undoAction, topics, onToggleTopic, collapsed, onToggleCollapse, className = '',
 }: Props) {
   const [openSection, setOpenSection] = useState<'topics' | 'gaps' | 'facts' | 'refs' | null>('topics')
@@ -103,7 +104,12 @@ export default function PracticeSidebar({
   const currentStageIndex = deal ? Math.max(stages.indexOf(deal.stage), 0) : -1
   const stageLabel = deal ? (stageLabels[deal.stage] || deal.stage) : (guidance?.phase || '')
 
-  const gap = deal?.gaps?.[0]
+  const knownFromPreparation = new Set<string>()
+  if (profile?.target) knownFromPreparation.add('parent_role')
+  if (profile?.grade) knownFromPreparation.add('student_grade')
+  if (profile?.organization) knownFromPreparation.add('student_school')
+  const gap = deal?.gaps?.find(item => !knownFromPreparation.has(item.key))
+  const openingQuestion = guidance?.isInitial && topics?.find(topic => !topic.answered)
 
   // 行动卡内容：结束建议 > 必填缺口 > SPIN 下一步
   const focus = useMemo(() => {
@@ -115,6 +121,9 @@ export default function PracticeSidebar({
         hint: deal?.closing?.reason || '',
       }
     }
+    if (openingQuestion) {
+      return { tone: 'spin' as const, title: openingQuestion.label, script: openingQuestion.question, hint: openingQuestion.why || '' }
+    }
     if (gap) {
       return {
         tone: 'gap' as const,
@@ -125,13 +134,16 @@ export default function PracticeSidebar({
     }
     return {
       tone: 'spin' as const,
-      title: guidance?.next_step || '用开放问题了解家长最关心的目标',
+      title: guidance?.next_step || '用开放问题了解对方最关心的目标',
       script: guidance?.script || '',
       hint: guidance?.focus || '',
     }
-  }, [closingReady, closingResult, deal?.closing?.reason, gap, guidance?.next_step, guidance?.script, guidance?.focus])
+  }, [closingReady, closingResult, deal?.closing?.reason, openingQuestion, gap, guidance?.next_step, guidance?.script, guidance?.focus])
 
-  const pendingSlots = deal?.slots?.filter((slot) => !slot.filled) || []
+  const slots = deal?.slots || []
+  const filledCodes = new Set(slots.filter(slot => slot.filled).map(slot => slot.key))
+  const checklist = (topics || []).map(topic => ({ ...topic, answered: topic.answered || filledCodes.has(topic.code) }))
+  const pendingSlots = slots.filter(slot => !slot.filled && !knownFromPreparation.has(slot.key))
   const filledFacts = deal?.slots?.filter((slot) => slot.filled).map((slot) => `${slot.label}：${slot.value}`) || []
   const parentFacts = useMemo(() => {
     const merged = [...filledFacts, ...(guidance?.parent_facts || [])]
@@ -312,19 +324,21 @@ export default function PracticeSidebar({
 
       {/* ③ 折叠区：备查 */}
       <div className="space-y-1.5">
-        {(topics?.length || 0) > 0 && (
+        {checklist.length > 0 && (
           <>
             <SectionToggle
               open={openSection === 'topics'}
-              label={`我的问题清单（${topics?.filter((item) => item.answered).length || 0}/${topics?.length}）`}
+              label={`我的问题清单（${checklist.filter(item => item.answered).length}/${checklist.length}）`}
               onClick={() => setOpenSection(openSection === 'topics' ? null : 'topics')}
             />
             {openSection === 'topics' && (
               <div className="space-y-1 rounded-lg bg-white p-2">
-                {(topics || []).map((topic) => (
+                {checklist.map((topic) => (
                   <button
                     key={topic.id}
                     type="button"
+                    aria-pressed={topic.answered}
+                    disabled={!onToggleTopic || filledCodes.has(topic.code)}
                     onClick={() => onToggleTopic?.(topic.id, !topic.answered)}
                     title={topic.why || '勾选表示已经问过'}
                     className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-gray-50"
@@ -361,7 +375,7 @@ export default function PracticeSidebar({
 
         <SectionToggle
           open={openSection === 'gaps'}
-          label={`必问清单（还差 ${pendingSlots.length} 项）`}
+          label={`待确认的客户信息（还差 ${pendingSlots.length} 项）`}
           onClick={() => setOpenSection(openSection === 'gaps' ? null : 'gaps')}
         />
         {openSection === 'gaps' && (
@@ -383,13 +397,13 @@ export default function PracticeSidebar({
 
         <SectionToggle
           open={openSection === 'facts'}
-          label={`家长已表达（${parentFacts.length} 条）`}
+          label={`对方已表达（${parentFacts.length} 条）`}
           onClick={() => setOpenSection(openSection === 'facts' ? null : 'facts')}
         />
         {openSection === 'facts' && (
           <div className="rounded-lg bg-white p-2">
             {parentFacts.length === 0
-              ? <p className="text-[11px] text-gray-400">对话开始后这里会记录家长明确表达的信息</p>
+              ? <p className="text-[11px] text-gray-400">对话开始后这里会记录对方明确表达的信息</p>
               : (
                 <ul className="space-y-1">
                   {parentFacts.map((fact) => (

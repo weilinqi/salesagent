@@ -21,7 +21,7 @@ function render() {
     return { default: {} }
   }
   new Function('require', 'exports', code)(requireMock, exports)
-  const tree = exports.default({ initialProfile: { product: '数学课', target: '家长' }, onStart: () => {}, starting: false })
+  const tree = exports.default({ trainingMode: 'rejection', initialProfile: { product: '数学课', target: '家长' }, onStart: () => {}, starting: false })
   const nodes = []
   function visit(node) {
     if (!node || typeof node !== 'object') return

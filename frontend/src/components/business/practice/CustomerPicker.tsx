@@ -1,74 +1,20 @@
-/**
- * 客户选择器：从「客户管理」导入的表格里选一位客户。
- *
- * - 只读调用现有接口，不改客户管理的任何逻辑
- * - 选完后把表格的列映射成准备档案的字段，映射不上的放进"其他信息"
- * - 来源统一标记为「客户表格 · 内部」
- */
-
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import customerTableApi, {
-  type CustomerColumn,
-  type CustomerRow,
   type CustomerTableDetail,
   type CustomerTableSummary,
 } from '../../../api/customerTables'
 
-export interface PickedCustomer {
-  tableName: string
-  row: CustomerRow
-  columns: CustomerColumn[]
-  /** 已映射到准备档案的字段 */
-  profile: Record<string, string>
-  /** 没有对应字段的列，作为补充信息 */
-  extras: Array<{ label: string; value: string }>
-}
-
-/** 表格列 → 准备档案字段 的匹配规则（命中即用，按顺序优先） */
-const FIELD_RULES: Array<{ field: string; keywords: string[] }> = [
-  { field: 'customer_name', keywords: ['姓名', '家长', '联系人', '客户名'] },
-  { field: 'organization', keywords: ['学校', '公司', '机构', '单位'] },
-  { field: 'target', keywords: ['身份', '职务', '角色'] },
-  { field: 'industry', keywords: ['行业', '领域'] },
-  { field: 'product', keywords: ['意向', '课程', '产品', '班型'] },
-  { field: 'needs', keywords: ['需求', '问题', '情况'] },
-  { field: 'preferences', keywords: ['顾虑', '备注', '关注', '喜好'] },
-]
-
-function columnText(column: CustomerColumn): string {
-  return `${column.label || ''}${column.source_header || ''}${column.key || ''}`
-}
-
-export function mapRowToProfile(
-  row: CustomerRow,
-  columns: CustomerColumn[],
-): { profile: Record<string, string>; extras: Array<{ label: string; value: string }> } {
-  const profile: Record<string, string> = {}
-  const extras: Array<{ label: string; value: string }> = []
-  const usedFields = new Set<string>()
-
-  for (const column of columns) {
-    const value = (row.cells[column.key] || '').trim()
-    if (!value) continue
-    const text = columnText(column)
-    const matched = FIELD_RULES.find(
-      (rule) => !usedFields.has(rule.field) && rule.keywords.some((keyword) => text.includes(keyword)),
-    )
-    if (matched) {
-      profile[matched.field] = value
-      usedFields.add(matched.field)
-    } else {
-      extras.push({ label: column.label || column.key, value })
-    }
-  }
-  return { profile, extras }
+export interface CustomerRowRef {
+  tableId: string
+  rowId: string
+  tableName?: string
 }
 
 interface Props {
   open: boolean
   onClose: () => void
-  onPick: (picked: PickedCustomer) => void
+  onPick: (picked: CustomerRowRef) => void
 }
 
 export default function CustomerPicker({ open, onClose, onPick }: Props) {
@@ -76,6 +22,7 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
   const [activeTableId, setActiveTableId] = useState('')
   const [detail, setDetail] = useState<CustomerTableDetail | null>(null)
   const [keyword, setKeyword] = useState('')
+  const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -89,7 +36,7 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
       .then((list) => {
         if (cancelled) return
         setTables(list)
-        setActiveTableId((prev) => prev || list[0]?.id || '')
+        setActiveTableId(prev => list.some(item => item.id === prev) ? prev : list[0]?.id || '')
       })
       .catch(() => {
         if (!cancelled) setError('客户列表加载失败，请稍后重试')
@@ -110,8 +57,9 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
     let cancelled = false
     setLoading(true)
     setError('')
-    customerTableApi
-      .getTable(activeTableId)
+    setDetail(null)
+    const timer = setTimeout(() => customerTableApi
+      .getTable(activeTableId, page, 50, keyword.trim())
       .then((data) => {
         if (!cancelled) setDetail(data)
       })
@@ -120,18 +68,14 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
-      })
+      }), 180)
     return () => {
+      clearTimeout(timer)
       cancelled = true
     }
-  }, [open, activeTableId])
+  }, [open, activeTableId, keyword, page])
 
-  const rows = useMemo(() => {
-    const list = detail?.rows || []
-    const word = keyword.trim()
-    if (!word) return list
-    return list.filter((row) => Object.values(row.cells || {}).some((value) => String(value).includes(word)))
-  }, [detail, keyword])
+  const rows = detail?.id === activeTableId ? detail.rows : []
 
   if (!open) return null
 
@@ -153,7 +97,7 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
         <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
           <select
             value={activeTableId}
-            onChange={(event) => setActiveTableId(event.target.value)}
+            onChange={(event) => { setPage(1); setActiveTableId(event.target.value) }}
             className="min-w-40 rounded border px-2 py-1 text-sm"
           >
             {tables.length === 0 && <option value="">暂无客户表格</option>}
@@ -165,11 +109,11 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
           </select>
           <input
             value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
+            onChange={(event) => { setPage(1); setKeyword(event.target.value) }}
             placeholder="搜索姓名 / 学校 / 备注…"
             className="min-w-48 flex-1 rounded border px-2 py-1 text-sm"
           />
-          <span className="text-xs text-gray-400">共 {rows.length} 条</span>
+          <span className="text-xs text-gray-400">共 {detail?.total || 0} 条</span>
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-2">
@@ -187,7 +131,7 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
           {!loading && !error && rows.length > 0 && (
             <ul className="divide-y">
               {rows.map((row) => {
-                const nameColumn = columns.find((column) => /姓名|家长|联系人/.test(columnText(column)))
+                const nameColumn = columns.find(column => /^(家长联系人|家长姓名|家长信息|客户姓名|联系人)$/.test(column.label)) || columns.find(column => /^(学生姓名|学员姓名|姓名)$/.test(column.label))
                 const title = (nameColumn && row.cells[nameColumn.key]) || `第 ${row.position + 1} 行`
                 const summary = columns
                   .map((column) => row.cells[column.key])
@@ -199,8 +143,7 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
                     <button
                       type="button"
                       onClick={() => {
-                        const { profile, extras } = mapRowToProfile(row, columns)
-                        onPick({ tableName: detail?.name || '', row, columns, profile, extras })
+                        onPick({ tableId: activeTableId, rowId: row.id, tableName: detail?.name })
                         onClose()
                       }}
                       className="w-full px-2 py-2 text-left hover:bg-gray-50"
@@ -214,6 +157,11 @@ export default function CustomerPicker({ open, onClose, onPick }: Props) {
             </ul>
           )}
         </div>
+        {detail && detail.total > 50 && <div className="flex justify-end gap-4 border-t p-3 text-sm">
+          <button type="button" disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</button>
+          <span>{page} / {Math.ceil(detail.total / 50)}</span>
+          <button type="button" disabled={page * 50 >= detail.total} onClick={() => setPage(page + 1)}>下一页</button>
+        </div>}
       </div>
     </div>
   )

@@ -88,6 +88,7 @@ def render_follow_up_archive_pdf(
             ("客户姓名", name),
             ("客户等级", customer.get("grade")),
             ("联系电话", customer.get("phone")),
+            ("学生年级", (customer.get("profile") or {}).get("grade")),
             ("关注学科／需求", customer.get("subject")),
         ]),
         Spacer(1, 0.35 * cm),
@@ -96,7 +97,7 @@ def render_follow_up_archive_pdf(
     if not has_history:
         profile = customer.get("profile") or {}
         focus = profile.get("needs") or customer.get("subject") or "客户的当前需求"
-        organization = profile.get("organization") or name
+        public_terms = " ".join(filter(None, [profile.get("organization"), profile.get("grade"), profile.get("subject"), profile.get("product")])) or "相关课程"
         story += [
             _heading(styles, "本次回访建议"),
             *_bullets(styles, [
@@ -106,8 +107,8 @@ def render_follow_up_archive_pdf(
             ], "请先补充客户当前进度后再开始回访。"),
             _heading(styles, "资料检索方向"),
             *_bullets(styles, [
-                f"检索“{organization} {focus} 最新公开信息”，核对客户所在机构或需求背景。",
-                f"检索“{focus} 常见顾虑与解决方案”，准备价值说明和案例。",
+                f"检索“{public_terms} 课程介绍”，核对课程安排和适用学段。",
+                "查看机构公布的试听安排和收费说明，准备回答家长或学生的具体问题。",
                 "仅引用可核验的公开来源；课程、价格和规则需以最新官方信息为准。",
             ], "暂无资料检索方向。"),
             _heading(styles, "可直接使用的回访气泡"),

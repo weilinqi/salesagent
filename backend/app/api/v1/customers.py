@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user
 from app.database import get_db
+from app.services.enrollment import enrollment_profile
 from app.models.customer_table import CustomerTable, CustomerTableRow
 from app.models.practice import PracticeReport, PracticeSession, PracticeSummary
 from app.models.user import User
@@ -232,63 +233,26 @@ def _archive_value(table: CustomerTable, row: CustomerTableRow, aliases: set[str
     return ""
 
 
-_ARCHIVE_NAME_HEADERS = {
-    _archive_label(label) for label in (
-        "客户姓名", "客户名", "姓名", "联系人", "联系人姓名", "家长信息", "家长姓名", "学生姓名",
-    )
-}
 _ARCHIVE_GRADE_HEADERS = {
     _archive_label(label) for label in ("客户等级", "客户级别", "客户分级", "等级", "级别")
 }
 _ARCHIVE_PHONE_HEADERS = {
     _archive_label(label) for label in ("联系电话", "客户电话", "电话", "手机号", "手机")
 }
-_ARCHIVE_SUBJECT_HEADERS = {
-    _archive_label(label) for label in ("薄弱学科", "意向学科", "学科", "科目", "客户需求", "需求", "需求与使用场景")
-}
-_ARCHIVE_SCHOOL_HEADERS = {
-    _archive_label(label) for label in ("学校", "机构", "客户机构", "公司", "关联公司", "关联机构")
-}
-_ARCHIVE_HISTORY_HEADERS = {
-    _archive_label(label) for label in ("首次TMK沟通记录", "第二次TMK沟通记录", "第三次TMK沟通记录", "沟通记录", "历史沟通", "备注", "备用信息")
-}
-_ARCHIVE_PROGRESS_HEADERS = {
-    _archive_label(label) for label in ("下次跟进", "当前进度", "跟进标签", "是否到店", "到店日期", "体验课程日期")
-}
 
 
 def _archive_customer(table: CustomerTable, row: CustomerTableRow) -> dict[str, Any]:
     """Create a compact, schema-agnostic archive projection for one table row."""
-    name = _archive_value(table, row, _ARCHIVE_NAME_HEADERS)
-    subject = _archive_value(table, row, _ARCHIVE_SUBJECT_HEADERS)
-    history_values = [
-        normalize_text((row.cells or {}).get(str(column.get("key") or ""), ""))
-        for column in table.columns or []
-        if any(_archive_label(label) in _ARCHIVE_HISTORY_HEADERS for label in (column.get("label"), column.get("source_header")))
-    ]
-    progress_values = [
-        normalize_text((row.cells or {}).get(str(column.get("key") or ""), ""))
-        for column in table.columns or []
-        if any(_archive_label(label) in _ARCHIVE_PROGRESS_HEADERS for label in (column.get("label"), column.get("source_header")))
-    ]
-    history = "；".join(value for value in history_values if value)
-    progress = "；".join(value for value in progress_values if value)
+    profile = enrollment_profile(table.columns or [], row.cells or {}, row.uncertain or [])
     return {
         "table_id": table.id,
         "row_id": row.id,
         "table_name": table.name,
-        "name": name or f"第 {row.position} 条客户记录",
+        "name": profile.customer_name or f"第 {row.position} 条客户记录",
         "grade": _archive_value(table, row, _ARCHIVE_GRADE_HEADERS),
         "phone": _archive_value(table, row, _ARCHIVE_PHONE_HEADERS),
-        "subject": subject,
-        "profile": {
-            "customer_name": name,
-            "organization": _archive_value(table, row, _ARCHIVE_SCHOOL_HEADERS),
-            "needs": subject,
-            "history_summary": history,
-            "current_progress": progress,
-            "follow_up_expectation": progress,
-        },
+        "subject": profile.subject or profile.needs,
+        "profile": profile.model_dump(),
     }
 
 
@@ -605,6 +569,15 @@ async def get_customer_table(
     table = _owned_table(db, table_id, current_user.id)
     _refresh_legacy_table_schema(db, table)
     return _detail(table, page=page, page_size=page_size, search=search)
+
+
+@router.get("/{table_id}/rows/{row_id}/practice-profile")
+def get_practice_profile(table_id: str, row_id: str, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    row = _owned_row(db, table_id, row_id, current_user.id)
+    table = db.get(CustomerTable, table_id)
+    return {"table_name": table.name,
+            "profile": enrollment_profile(table.columns or [], row.cells or {}, row.uncertain or []).model_dump()}
 
 
 @router.patch("/{table_id}/rows/{row_id}", response_model=CustomerRowResponse)

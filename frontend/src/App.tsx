@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom'
-import { PracticePage, PracticeChatPage, PracticeReviewPage, ReportPage } from './pages/Practice'
+import { PracticePage, PracticeChatPage, ReportPage } from './pages/Practice'
 import {
   ScenarioManagementPage,
   AdminDashboardPage,
@@ -15,7 +15,6 @@ import { CustomerManagementPage } from './pages/Customers'
 import { FollowUpPage } from './pages/FollowUps'
 import { KnowledgeBasePage } from './pages/Knowledge'
 import { BriefListPage, BriefDetailPage } from './pages/Briefs'
-import SpinPreparationPage from './pages/Spin/SpinPreparationPage'
 import { AuthProvider } from './contexts/AuthContext'
 import ProtectedRoute from './components/common/ProtectedRoute'
 import AppLayout from './components/common/AppLayout'
@@ -49,12 +48,12 @@ function App() {
               the global Navigation + AppLayout is always present. */}
           <Route element={<ProtectedShell />}>
             <Route path="/dashboard" element={<DashboardPage />} />
-            <Route path="/spin/preparation" element={<SpinPreparationPage />} />
+            <Route path="/spin/preparation" element={<Navigate to="/practice" replace />} />
             <Route path="/practice" element={<PracticePage />} />
             <Route path="/customers" element={<CustomerManagementPage />} />
             <Route path="/follow-ups" element={<FollowUpPage />} />
             <Route path="/practice/chat" element={<PracticeChatPage />} />
-            <Route path="/practice/review" element={<PracticeReviewPage />} />
+            <Route path="/practice/review" element={<ReportPage />} />
             <Route path="/practice/report/:session_id" element={<ReportPage />} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="/history" element={<HistoryPage />} />

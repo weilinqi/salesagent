@@ -16,8 +16,9 @@ from app.core.security import get_current_user, get_current_user_optional
 from app.models.user import User
 from app.models.practice import (
     Scenario, PracticeSession, AIClientRole,
-    PracticeMessage, PracticeSummary, PracticeReport,
+    PracticeMessage, PracticeSummary, PracticeReport, PracticeTopic, PracticeFinalEvaluation,
 )
+from app.services.conversation.topics import prepare_topics
 from app.schemas.practice import (
     ScenarioCreate,
     ScenarioUpdate,
@@ -214,6 +215,7 @@ async def create_session(
         if mode == 'price_objection' and not profile.price_ready:
             raise HTTPException(status_code=422, detail="价格模式请补充 A/B 品牌、价格比较方面和客户的具体价格顾虑")
         session_data.customer_context["preparation"] = profile.model_dump()
+        session_data.customer_context["preparation_material_on_demand"] = True
 
     # Create practice session
     # Use default anonymous user if not provided
@@ -228,6 +230,9 @@ async def create_session(
         status="active"
     )
     db.add(db_session)
+    if session_data.prepared_topics:
+        db.flush()
+        _add_topics(db, db_session.id, [topic.model_dump() for topic in session_data.prepared_topics])
     db.commit()
     db.refresh(db_session)
 
@@ -314,7 +319,8 @@ async def get_deal_state(session_id: UUID, db: Session = Depends(get_db)):
 
     state = deal_graph.load_state(str(session_id))
     if state is None:
-        state = deal_state.new_state()
+        prepared = (session.customer_context or {}).get('preparation') or {}
+        state = deal_state.new_state(deal_state.infer_template_from_context(prepared.get('grade'), prepared.get('product')))
     return deal_state.build_progress_payload(state)
 
 
@@ -433,8 +439,15 @@ def _filled_slot_codes(db: Session, session_id) -> set:
     return {code for code, value in slots.items() if value}
 
 
+def _add_topics(db: Session, session_id, topics):
+    for index, item in enumerate(topics):
+        db.add(PracticeTopic(
+            session_id=str(session_id), sort_order=index, code=item["code"], label=item["label"],
+            stage=item["stage"], priority=item["priority"], question=item["question"], why=item["why"],
+        ))
+
+
 def _session_topics(db: Session, session_id):
-    from app.models.practice import PracticeTopic
 
     return (
         db.query(PracticeTopic)
@@ -461,12 +474,6 @@ async def list_topics(session_id: UUID, db: Session = Depends(get_db)):
 @router.post("/sessions/{session_id}/topics/generate")
 async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_db)):
     """根据访前准备生成话题卡；已生成过则直接返回。"""
-    import asyncio
-
-    from app.models.practice import PracticeTopic
-    from app.services.conversation import topics as topic_rules
-    from app.services.llm import get_minimax_service
-
     session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
@@ -481,36 +488,13 @@ async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_d
     profile = context.get("preparation") or {}
     background = context.get("preparation_background")
 
-    generated: list = []
-    try:
-        service = get_minimax_service()
-        if getattr(service, "api_key", ""):
-            raw = await asyncio.wait_for(
-                service.chat(
-                    [
-                        {"role": "system", "content": "你是销售教练，只输出 JSON。"},
-                        {"role": "user", "content": topic_rules.build_topic_prompt(profile, background)},
-                    ],
-                    model="MiniMax-M3",
-                    temperature=0.3,
-                    max_tokens=900,
-                ),
-                timeout=25,
-            )
-            generated = topic_rules.parse_topics(raw)
-    except Exception as error:  # 生成失败不能影响开练
-        print(f"[TOPICS] generate failed (non-fatal): {type(error).__name__}")
-
-    if not generated:
-        generated = topic_rules.fallback_topics(profile)
-
-    for index, item in enumerate(topic_rules.sort_topics(generated)):
-        db.add(PracticeTopic(
-            session_id=str(session_id),
-            code=item["code"], label=item["label"], stage=item["stage"],
-            priority=item["priority"], question=item["question"], why=item["why"],
-            sort_order=index,
-        ))
+    generated = await prepare_topics({**profile, "training_mode": context.get("training_mode", "full")}, background)
+    # Serialize the final existence check with other writers (including on SQLite).
+    db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).update(
+        {PracticeSession.status: PracticeSession.status}, synchronize_session=False)
+    if _session_topics(db, session_id):
+        return {**await list_topics(session_id, db), "generated": False}
+    _add_topics(db, session_id, generated)
     db.commit()
 
     rows = _session_topics(db, session_id)
@@ -519,11 +503,10 @@ async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_d
 
 @router.patch("/topics/{topic_id}")
 async def update_topic_answered(topic_id: UUID, payload: TopicAnsweredRequest,
-                                db: Session = Depends(get_db)):
+                                db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """手动勾选/取消话题卡。"""
-    from app.models.practice import PracticeTopic
-
-    topic = db.query(PracticeTopic).filter(PracticeTopic.id == str(topic_id)).first()
+    topic = (db.query(PracticeTopic).join(PracticeSession, PracticeTopic.session_id == PracticeSession.id)
+             .filter(PracticeTopic.id == str(topic_id), PracticeSession.user_id == current_user.id).first())
     if topic is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="话题不存在")
     topic.answered = bool(payload.answered)
@@ -542,7 +525,9 @@ async def end_session(session_id: UUID, payload: EndSessionRequest | None = None
             detail="会话不存在"
         )
 
-    from datetime import datetime
+    if session.status == "completed":
+        return _percentage_scores(await get_session_summary(session_id, db))
+
     session.status = "completed"
     session.ended_at = datetime.utcnow()
     db.commit()
@@ -556,98 +541,16 @@ async def end_session(session_id: UUID, payload: EndSessionRequest | None = None
         import logging
         logging.getLogger(__name__).warning("deal finalize failed", exc_info=True)
 
-    # Get conversation context from session manager
-    from app.websocket.manager import session_manager
-    context = session_manager.get_context(str(session_id))
+    return _percentage_scores(await get_session_summary(session_id, db))
 
-    # 如果 session 已结束（WS 断开），从 DB 持久化的 messages 重建 context
-    if not context:
-        db_messages = (
-            db.query(PracticeMessage)
-            .filter(PracticeMessage.session_id == str(session_id))
-            .order_by(PracticeMessage.created_at)
-            .all()
-        )
-        context = [
-            {"role": m.role, "content": m.content} for m in db_messages
-        ]
 
-    if not context:
-        return {
-            "session_id": str(session_id),
-            "overall_score": 0,
-            "situation_score": 0,
-            "problem_score": 0,
-            "implication_score": 0,
-            "need_payoff_score": 0,
-            "key_strengths": [],
-            "areas_for_improvement": [],
-            "next_practice_focus": "暂无对话记录"
-        }
-
-    # Map "ai" to "assistant" for MiniMax API
-    for msg in context:
-        if msg.get("role") == "ai":
-            msg["role"] = "assistant"
-
-    # Call handler to generate SPIN evaluation
-    from app.services.conversation.handler import get_conversation_handler
-    handler = get_conversation_handler()
-
-    # Get customer type from session
-    role_config = session.role_config or {}
-    personality = role_config.get("personality", "decisive")
-    personality_map = {
-        "rational": "analytical",
-        "emotional": "expressive",
-        "hesitant": "amiable",
-        "decisive": "assertive"
-    }
-    customer_type = personality_map.get(personality, "assertive")
-
-    # Generate evaluation
-    evaluation = await handler.evaluate_conversation(
-        context, customer_type, (session.customer_context or {}).get('training_mode', 'full')
-    )
-
-    # Parse evaluation result (simplified - in production would parse structured JSON)
-    try:
-        import re
-        situation_match = re.search(r'[Ss]ituation.*?(\d+)', evaluation)
-        problem_match = re.search(r'[Pp]roblem.*?(\d+)', evaluation)
-        implication_match = re.search(r'[Ii]mplication.*?(\d+)', evaluation)
-        need_payoff_match = re.search(r'need[- ]payoff.*?(\d+)', evaluation)
-
-        situation_score = int(situation_match.group(1)) if situation_match else 7
-        problem_score = int(problem_match.group(1)) if problem_match else 7
-        implication_score = int(implication_match.group(1)) if implication_match else 7
-        need_payoff_score = int(need_payoff_match.group(1)) if need_payoff_match else 7
-    except:
-        situation_score = 7
-        problem_score = 7
-        implication_score = 7
-        need_payoff_score = 7
-
-    overall_score = (situation_score + problem_score + implication_score + need_payoff_score) / 4 * 10
-
-    # Update session status BEFORE returning
-    session.status = "completed"
-    db.commit()
-
+def _percentage_scores(summary):
+    """The end-session and PDF formats use percentages; the review uses 4 × 10."""
     return {
-        "session_id": str(session_id),
-        "overall_score": round(overall_score, 1),
-        "situation_score": situation_score * 10,
-        "problem_score": problem_score * 10,
-        "implication_score": implication_score * 10,
-        "need_payoff_score": need_payoff_score * 10,
-        "key_strengths": [
-            "开场破冰自然，能快速建立信任"
-        ],
-        "areas_for_improvement": [
-            "需求挖掘深度可以加强"
-        ],
-        "next_practice_focus": "建议加强Implication（影响）阶段，多追问'这会对您造成什么影响？'"
+        **summary,
+        "overall_score": round(summary["overall_score"] * 2.5, 1),
+        **{f"{stage}_score": summary[f"{stage}_score"] * 10
+           for stage in ("situation", "problem", "implication", "need_payoff")},
     }
 
 
@@ -924,6 +827,10 @@ async def get_session_summary(
     """
     获取会话的整体总结 - 基于SPIN评价
     """
+    saved = db.get(PracticeFinalEvaluation, str(session_id))
+    if saved:
+        return saved.feedback
+
     session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
     if not session:
         raise HTTPException(
@@ -1017,6 +924,7 @@ async def get_session_summary(
             val = parsed.get(key)
             if val:
                 result[key] = val
+                result.setdefault(stage, {})[field] = val
 
     # 持久化报告
     try:
@@ -1041,10 +949,15 @@ async def get_session_summary(
         report.key_points = parsed.get("key_strengths") or []
         report.improvements = parsed.get("areas_for_improvement") or []
         report.summary = (parsed.get("next_practice_focus") or "")[:1000]
+        if session.status == "completed" and parsed:
+            db.add(PracticeFinalEvaluation(session_id=str(session_id), feedback=result))
         db.commit()
     except Exception as e:
         print(f"[REPORT] save failed: {e}")
         db.rollback()
+        saved = db.get(PracticeFinalEvaluation, str(session_id))
+        if saved:
+            return saved.feedback
 
     return result
 
@@ -1065,64 +978,14 @@ async def export_report_pdf(
             detail="会话不存在"
         )
 
-    # Reuse the same evaluation + knowledge aggregation as the JSON endpoint
-    # so the PDF body mirrors the on-screen report.
-    from app.websocket.manager import session_manager
-    context = session_manager.get_context(str(session_id))
-    if not context:
-        db_messages = db.query(PracticeMessage).filter(
-            PracticeMessage.session_id == str(session_id)
-        ).order_by(PracticeMessage.created_at).all()
-        context = [
-            {"role": msg.role, "content": msg.content, "timestamp": msg.created_at.isoformat()}
-            for msg in db_messages
-        ]
-    for msg in context:
-        if msg.get("role") == "ai":
-            msg["role"] = "assistant"
-
-    role_config = session.role_config or {}
-    personality = role_config.get("personality", "decisive")
-    personality_map = {
-        "rational": "analytical", "emotional": "expressive",
-        "hesitant": "amiable", "decisive": "assertive",
-    }
-    customer_type = personality_map.get(personality, "assertive")
-
-    from app.services.conversation.handler import get_conversation_handler
-    handler = get_conversation_handler()
-    evaluation = await handler.evaluate_conversation(
-        context, customer_type, (session.customer_context or {}).get('training_mode', 'full')
+    summary = _percentage_scores(await get_session_summary(session_id, db))
+    summary["scenario_name"] = session.scenario.name if session.scenario else ""
+    summary["role_config"] = session.role_config or {}
+    summary["raw_evaluation"] = "\n".join(
+        f"{label}：{summary[stage]['analysis']}"
+        for stage, label in (("situation", "现状"), ("problem", "问题"), ("implication", "影响"), ("need_payoff", "价值"))
+        if summary.get(stage, {}).get("analysis")
     )
-
-    # Parse scores from the LLM response.
-    import re as _re
-    def _score(pattern: str, default: int = 7) -> int:
-        m = _re.search(pattern, evaluation)
-        return int(m.group(1)) if m else default
-    situation_score = _score(r'[Ss]ituation.*?(\d+)')
-    problem_score = _score(r'[Pp]roblem.*?(\d+)')
-    implication_score = _score(r'[Ii]mplication.*?(\d+)')
-    need_payoff_score = _score(r'need[- ]payoff.*?(\d+)')
-    overall_score = round((situation_score + problem_score + implication_score + need_payoff_score) / 4 * 10, 1)
-
-    summary = {
-        "session_id": str(session_id),
-        "scenario_name": (db.query(Scenario).filter(Scenario.id == session.scenario_id).first().name
-                          if session.scenario_id else ""),
-        "role_config": role_config,
-        "overall_score": overall_score,
-        "situation_score": situation_score * 10,
-        "problem_score": problem_score * 10,
-        "implication_score": implication_score * 10,
-        "need_payoff_score": need_payoff_score * 10,
-        "key_strengths": ["开场破冰自然，能快速建立信任"],
-        "areas_for_improvement": ["需求挖掘深度可以加强"],
-        "next_practice_focus": "建议加强Implication（影响）阶段，多追问'这会对您造成什么影响？'",
-        "knowledge_refs": _aggregate_knowledge_refs(context, str(session_id)),
-        "raw_evaluation": evaluation[:2000],  # truncate for PDF readability
-        "context": context,
-    }
 
     pdf_bytes = render_report_pdf(summary)
     filename = f"salesagent-report-{session_id}.pdf"
@@ -1447,12 +1310,18 @@ async def prepare_customer(body: PreparationRequest):
 
 @router.post("/preparation/background")
 async def prepare_background(body: BackgroundRequest):
-    from app.services.sales_material import research
-    return await research(
-        body.organization.strip(), body.product.strip(), body.needs.strip(), body.target.strip(),
+    from app.services.sales_material import public_search_key, research
+    needs = body.subject if body.public_only else body.needs
+    target = body.grade if body.public_only else body.target
+    result = await research(
+        body.organization.strip(), body.product.strip(), needs.strip(), target.strip(),
         body.training_mode, body.price_brand_a.strip(), body.price_brand_b.strip(),
-        body.price_brand_c.strip(), body.price_comparison_aspect.strip(),
+        body.price_brand_c.strip(), body.price_comparison_aspect.strip(), admissions=body.public_only,
     )
+    if body.public_only:
+        result["search_key"] = public_search_key(body.organization, body.product, body.subject, body.grade,
+            body.training_mode, body.price_brand_a, body.price_brand_b, body.price_brand_c, body.price_comparison_aspect)
+    return result
 
 
 @router.post("/preparation/preview")
@@ -1465,14 +1334,21 @@ async def preview_customer(body: PreparationRequest):
     return {"profile": PreparationProfile(**values).model_dump()}
 
 
-from app.services.sales_material import MaterialRequest, render_material, search_key
+from app.services.sales_material import MaterialRequest, render_material, background_matches
+
+@router.post("/preparation/topics")
+async def preview_topics(body: MaterialRequest):
+    if not background_matches(body):
+        raise HTTPException(status_code=422, detail="请更新与当前资料相符的公开检索结果。")
+    profile = {**body.profile.model_dump(), "training_mode": body.training_mode}
+    return {"topics": await prepare_topics(profile, body.background.model_dump())}
+
 
 @router.post('/preparation/material.pdf')
 def preparation_material(body: MaterialRequest):
     from fastapi.responses import Response
-    p = body.profile
-    if body.background.search_key != search_key(p.organization, p.product, p.needs, p.target):
-        raise HTTPException(status_code=422, detail='对象信息已更改，请等待重新搜索后生成资料。')
+    if not background_matches(body):
+        raise HTTPException(status_code=422, detail='对象信息已更改，请重新检索公开资料。')
     try:
         content = render_material(body)
     except ValueError as exc:
@@ -1488,7 +1364,7 @@ def save_session_preparation_material(session_id: UUID, body: MaterialRequest,
     if session is None:
         raise HTTPException(status_code=404, detail='Session not found')
     p = body.profile
-    if body.background.search_key != search_key(p.organization, p.product, p.needs, p.target):
+    if not background_matches(body):
         raise HTTPException(status_code=422, detail='Preparation details changed; refresh the research before saving the PDF')
     prepared = (session.customer_context or {}).get('preparation')
     if prepared:
@@ -1506,7 +1382,8 @@ def save_session_preparation_material(session_id: UUID, body: MaterialRequest,
     session_dir = root / str(session_id)
     session_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = session_dir / 'preparation.pdf'
-    temp_path = session_dir / 'preparation.tmp'
+    from uuid import uuid4
+    temp_path = session_dir / f'preparation-{uuid4()}.tmp'
     try:
         temp_path.write_bytes(content)
         temp_path.replace(pdf_path)
@@ -1529,8 +1406,13 @@ def get_session_preparation_material(session_id: UUID, db: Session = Depends(get
     session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
     if session is None:
         raise HTTPException(status_code=404, detail='Session not found')
-    metadata = (session.customer_context or {}).get('preparation_pdf')
-    if not isinstance(metadata, dict):
+    context = session.customer_context or {}
+    metadata = context.get('preparation_pdf')
+    if not metadata and context.get('preparation_material_on_demand'):
+        body = MaterialRequest(profile=context['preparation'], background=context.get('preparation_background') or {},
+                               training_mode=context.get('training_mode', 'full'))
+        save_session_preparation_material(session_id, body, db)
+    elif not isinstance(metadata, dict):
         raise HTTPException(status_code=404, detail='No saved preparation PDF for this session')
     root = Path(settings.PRACTICE_MATERIALS_DIR).resolve()
     path = (root / str(session_id) / 'preparation.pdf').resolve()
@@ -1545,9 +1427,8 @@ from app.services.sales_suggestions import SuggestionRequest
 @router.post('/preparation/suggestions')
 async def preparation_suggestions(body: SuggestionRequest):
     from app.services.sales_suggestions import fallback_suggestions, sales_suggestions
-    p = body.profile
-    if body.background.search_key and body.background.search_key != search_key(p.organization, p.product, p.needs, p.target):
-        raise HTTPException(status_code=422, detail='对象信息已更改，请等待资料更新。')
+    if not background_matches(body):
+        raise HTTPException(status_code=422, detail='对象信息已更改，请更新公开资料。')
     try:
         return await sales_suggestions(body)
     except Exception:

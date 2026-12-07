@@ -1,0 +1,61 @@
+"""Map a reviewed CRM row to an editable admissions practice profile."""
+import re
+
+from app.services.preparation import PreparationProfile
+
+
+# An enrolled course, an intention and the course being offered are separate facts.
+HEADERS = {
+    "customer_name": ("家长联系人", "家长姓名", "家长信息", "学生家长", "家长", "客户姓名", "联系人姓名", "联系人", "客户名", "客户", "姓名"),
+    "student_name": ("学生姓名", "学员姓名", "学生", "学员"),
+    "target": ("沟通对象", "服务对象", "客户身份", "身份", "职务", "角色", "与学生关系"),
+    "grade": ("年级", "所在年级", "就读年级", "学段"),
+    "subject": ("学科", "科目", "意向学科", "需求学科", "薄弱学科"),
+    "organization": ("学校", "所在学校", "就读学校", "校区", "所在校区", "所属机构", "机构", "客户机构", "公司", "关联公司", "关联机构"),
+    "needs": ("学科状况", "学科学习状况", "学习情况", "学习需求", "学习困难", "客户需求", "痛点", "需求"),
+    "product": ("拟推荐课程", "意向课程", "课程名称", "推销产品", "产品或服务", "产品名称", "课程", "产品", "班型"),
+    "enrolled_course": ("已报课程", "已报名课程", "在读课程", "在读班型"),
+    "enrollment_intent": ("报名或续班意向", "报名意向", "续班意向", "续费意向", "意向程度"),
+    "current_progress": ("当前报名状态", "报名状态", "跟进状态", "当前进度", "跟进进度", "阶段", "跟进标签", "是否到店", "到店日期", "体验课程日期"),
+    "history_summary": ("家长沟通备注", "沟通备注", "沟通记录", "跟进记录", "历史沟通摘要", "历史沟通", "备用信息", "备注"),
+    "preferences": ("家长顾虑", "学生顾虑", "家长关注点", "关注点", "顾虑", "偏好"),
+    "last_contact": ("最近联系日期", "最近联系时间", "上次联系日期", "最后跟进时间"),
+    "next_step": ("下一步跟进安排", "下一步跟进", "下次跟进", "下一步"),
+    "goal": ("本次练习目标", "回访目标", "练习目标", "回访预期"),
+}
+FIELD_BY_HEADER = {header: field for field, headers in HEADERS.items() for header in headers}
+
+
+def enrollment_profile(columns, cells, uncertain=()):
+    pending = {item.get("column_key") for item in uncertain if not item.get("reviewed")}
+    values, extras = {}, []
+    contact_role = ""
+    for column in columns:
+        key = column["key"]
+        value = str(cells.get(key) or "").strip()
+        labels = [str(column.get(k) or "").strip() for k in ("label", "source_header")]
+        label = labels[0] or labels[1] or key
+        if not value or re.search("电话|手机|微信|邮箱|住址|员工|销售员|跟进人|负责人姓名", label):
+            continue
+        field = next((FIELD_BY_HEADER[name] for name in labels if name in FIELD_BY_HEADER), None)
+        if not field and any(re.search("沟通记录|跟进记录", name) for name in labels):
+            field = "history_summary"
+        if key in pending:
+            extras.append(f"{label}（待核对）：{value}")
+            continue
+        if field == "product" and re.search(r"(暂无|尚无|没有|无|暂不).*(意向|报名|续班)", value):
+            field = "enrollment_intent"
+        if field:
+            entries = values.setdefault(field, [])
+            if value not in entries:
+                entries.append(value)
+            if field == "customer_name" and (any("家长" in name for name in labels) or re.search("爸爸|妈妈|父亲|母亲", value)):
+                contact_role = "学生家长"
+        else:
+            extras.append(f"{label}：{value}")
+    profile = {field: "；".join(items)[:1000] for field, items in values.items()}
+    if not profile.get("customer_name") and profile.get("student_name"):
+        profile["customer_name"] = profile["student_name"]
+        contact_role = "学生"
+    profile.setdefault("target", contact_role)
+    return PreparationProfile(**profile, industry="教育培训", extras="；".join(extras)[:1000])

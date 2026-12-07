@@ -11,7 +11,7 @@ function localSuggestions(trainingMode: 'full' | 'rejection' | 'price_objection'
     const aspect = profile.price_comparison_aspect || '价格'
     return [
       { title: '先问清比较对象', speech: `您说${brandA}比${brandB}贵，主要是${aspect}上的差距，还是课程内容也不一样？` },
-      { title: '确认最在意的结果', speech: '除了价格，您最希望孩子在这门课里得到什么结果？' },
+      { title: '确认最在意的结果', speech: '除了费用，这门课达到什么效果会让您觉得值得？' },
       { title: '拆开看费用', speech: `如果把${aspect}和包含的服务分开看，您最想先确认哪一部分？` },
       { title: '了解预算范围', speech: '方便说说您目前大概希望把预算控制在什么范围吗？' },
       { title: '推进下一步', speech: '如果我把价格和包含内容逐项说明，您愿意再比较一次吗？' },
@@ -45,14 +45,18 @@ function localSuggestions(trainingMode: 'full' | 'rejection' | 'price_objection'
   ]
 }
 
-export default function SalesSuggestions({ profile, background, trainingMode = 'full' }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; profile: PreparationProfile; background?: Background }) {
+export default function SalesSuggestions({ profile, background, onItems, trainingMode = 'full' }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; profile: PreparationProfile; background?: Background; onItems?: (scripts: string[]) => void }) {
   const [items, setItems] = useState<SuggestionItem[]>(() => localSuggestions(trainingMode, profile))
-  const [busy, setBusy] = useState(true)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const reportItems = useRef(onItems)
+  reportItems.current = onItems
+  useEffect(() => { reportItems.current?.(items.map(item => item.speech)) }, [items])
   const history = useRef<SuggestionItem[]>([])
   const payload = JSON.stringify({ training_mode: trainingMode, profile, background: background || {} })
   useEffect(() => {
+    if (attempt === 0) return
     const controller = new AbortController()
     setBusy(true); setError('')
     axios.post('/api/v1/practice/preparation/suggestions', { ...JSON.parse(payload), previous: history.current }, { signal: controller.signal, timeout: 30000 })
@@ -74,6 +78,6 @@ export default function SalesSuggestions({ profile, background, trainingMode = '
       <h4 className="text-sm font-semibold text-blue-900">{item.title}</h4>
       <p className="mt-2 text-sm leading-relaxed text-gray-800">{item.speech}</p>
     </article>)}</div>
-    <button type="button" disabled={busy} onClick={() => setAttempt(n => n + 1)} className="rounded-full border border-blue-200 px-3 py-1 text-xs text-blue-700 disabled:opacity-50">{busy ? '正在生成…' : '更多角度'}</button>
+    <button type="button" disabled={busy} onClick={() => setAttempt(n => n + 1)} className="rounded-full border border-blue-200 px-3 py-1 text-xs text-blue-700 disabled:opacity-50">{busy ? '正在生成…' : attempt ? '更多角度' : '生成针对性话术'}</button>
   </section>
 }

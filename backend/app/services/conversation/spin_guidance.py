@@ -75,10 +75,10 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
     )
     return [
         {"role": "system", "content": (
-            "你是上海教培机构销售员工的SPIN实时教练。每完成一轮销售员与家长的来回，都必须根据最新一轮重新评估并更新侧栏。"
-            "仅把家长明确说出的内容列为已知；未知信息放入待了解。不要把推测写成事实。"
-            "将本轮家长新提供的信息加入已知事实，并从待了解中移除已回答项。即使本轮没有新事实，也要结合销售员刚才的提问或回应，调整焦点、下一步和提醒，不能原样重复上一轮。"
-            "请为家长表达的真实顾虑给一个短、具体、可立即照做的提醒；没有明显问题就给正向下一步。"
+            "你是教培机构招生顾问的SPIN实时教练。根据对话中的身份区分家长和学生。每完成一轮招生顾问与沟通对象的来回，都必须根据最新一轮重新评估并更新侧栏。"
+            "仅把对方明确说出的内容列为已知；未知信息放入待了解。不要把推测写成事实。"
+            "将本轮对方新提供的信息加入已知事实，并从待了解中移除已回答项。即使本轮没有新事实，也要结合销售员刚才的提问或回应，调整焦点、下一步和提醒，不能原样重复上一轮。"
+            "请为对方表达的真实顾虑给一个短、具体、可立即照做的提醒；没有明显问题就给正向下一步。"
             "如果对话明确涉及具体学校、课程、价格、校区、退费/请假规则，或需要引用话术依据，"
             "先调用 search_knowledge 检索；普通寒暄和一般沟通不检索。若与上次资料主题相同，沿用已有资料，不要重复检索；只有主题发生变化或此前资料明显不适用时才再次检索。拿到工具结果后再输出。"
             "只能引用检索结果；无结果时明确写‘知识库未找到相关资料’，禁止补造。"
@@ -168,12 +168,12 @@ def _normalize(result: dict[str, Any], training_mode: str = "full") -> dict[str,
     price_mode = training_mode == "price_objection"
     return {
         "phase": str(draft.get("phase") or "Situation")[:24],
-        "focus": str(draft.get("focus") or ("确认客户在和什么相比以及真实价格差距" if price_mode else "继续倾听家长需求"))[:100],
+        "focus": str(draft.get("focus") or ("确认客户在和什么相比以及真实价格差距" if price_mode else "继续倾听对方的学习需求"))[:100],
         "parent_facts": [str(item)[:100] for item in facts[:6]],
         "unknowns": [str(item)[:100] for item in unknowns[:6]],
-        "next_step": str(draft.get("next_step") or ("先确认客户说贵是比较预算、竞品还是价值不清楚" if price_mode else "用开放问题了解家长最关心的目标"))[:120],
-        "reminder": str(draft.get("reminder") or ("不要直接降价或虚构优惠，先问清和什么相比、怎么收费" if price_mode else "先回应家长顾虑，再追问具体影响"))[:120],
-        "script": str(draft.get("script") or ("您说价格偏高，主要是和预算比，还是和其他方案比？" if price_mode else "您最希望孩子这学期在哪方面有所进步？"))[:160],
+        "next_step": str(draft.get("next_step") or ("先确认客户说贵是比较预算、竞品还是价值不清楚" if price_mode else "用开放问题了解对方最关心的目标"))[:120],
+        "reminder": str(draft.get("reminder") or ("不要直接降价或虚构优惠，先问清和什么相比、怎么收费" if price_mode else "先回应对方的顾虑，再追问具体影响"))[:120],
+        "script": str(draft.get("script") or ("您说价格偏高，主要是和预算比，还是和其他方案比？" if price_mode else "这学期最希望在哪方面看到进步？"))[:160],
         "references": clean_refs,
         "not_found": bool(result.get("search_attempted")) and not clean_refs,
         "searched": bool(result.get("search_attempted")),
@@ -202,9 +202,9 @@ async def update_guidance(session_id: str) -> dict[str, Any] | None:
             for key in ("price_brand_a", "price_brand_b", "price_brand_c", "price_comparison_aspect", "price_concern")
             if preparation.get(key)
         }
-        customer_label = "客户" if training_mode == "price_objection" else "家长"
+        customer_label = str(preparation.get("target") or "客户")[:60]
         transcript = "\n".join(
-            f"{customer_label if row.get('role') == 'ai' else '销售'}：{str(row.get('content') or '')[:420]}"
+            f"{customer_label if row.get('role') in ('ai', 'assistant') else '销售'}：{str(row.get('content') or '')[:420]}"
             for row in recent if row.get("role") in ("user", "ai", "assistant")
         )[-6000:]
         result = await _graph.ainvoke({

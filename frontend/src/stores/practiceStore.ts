@@ -149,8 +149,7 @@ export const usePracticeStore = create<PracticeState>()(
   startSession: async (spinContext?: PracticeSessionContext) => {
     const { selectedScenario, selectedRoleConfig } = get()
     if (!selectedScenario || !selectedRoleConfig) {
-      set({ scenarioError: '请先选择场景和角色配置' })
-      return
+      throw new Error('请先选择场景和角色配置')
     }
 
     set({ scenarioError: null })
@@ -160,7 +159,8 @@ export const usePracticeStore = create<PracticeState>()(
         selectedRoleConfig,
         spinContext?.customerContext,
         spinContext?.investigationResult,
-        spinContext?.userContext
+        spinContext?.userContext,
+        spinContext?.preparedTopics
       )
       set({
         currentSession: {

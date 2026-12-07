@@ -67,16 +67,12 @@ interface SpinGuidanceData {
 
 const INITIAL_SPIN_GUIDANCE: SpinGuidanceData = {
   phase: 'Situation',
-  focus: '先了解孩子当前情况和家长最希望改善的目标',
+  focus: '结合已有资料，确认对方最想解决的学习问题',
   parent_facts: [],
-  unknowns: [
-    '孩子的年级、学段和目前学习状态',
-    '家长这次最关注的目标或困难',
-    '已经尝试过的方法及效果',
-  ],
-  next_step: '先问孩子目前几年级，以及家长今天最想解决什么问题。',
+  unknowns: [],
+  next_step: '结合已有资料，请对方举一个最近的例子。',
   reminder: '先听清情况和顾虑，再决定是否介绍课程；价格、效果和政策以知识库资料为准。',
-  script: '方便先说说孩子目前几年级吗？您这次最希望优先改善哪方面？',
+  script: '最近哪一次学习经历让您特别想聊一聊？',
   references: [],
   not_found: false,
   searched: false,
@@ -135,15 +131,13 @@ const PracticeChatPage = () => {
   const [spinGuidanceDurationMs, setSpinGuidanceDurationMs] = useState<number | null>(null)
   const [dealProgress, setDealProgress] = useState<DealProgress | null>(null)
   const [isEndingDeal, setIsEndingDeal] = useState(false)
-  const [isForceEnding, setIsForceEnding] = useState(false)
-  const [forceEnded, setForceEnded] = useState(false)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
   const [topics, setTopics] = useState<PracticeTopic[]>([])
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [timerPaused, setTimerPaused] = useState(false)
   const elapsedRef = useRef(0)
   const lastReportedRef = useRef(0)
-  const sessionActive = currentSession?.status !== 'completed' && !forceEnded
+  const sessionActive = currentSession?.status !== 'completed' && !isEndingDeal
 
   useEffect(() => {
     elapsedRef.current = elapsedSeconds
@@ -287,6 +281,7 @@ const PracticeChatPage = () => {
     setSpinGuidanceError(null)
     setSpinGuidanceDurationMs(null)
     setDealProgress(null)
+    setTopics([])
     currentAIMessageIdRef.current = null
     void loadSessionHistory(targetSessionId, controller.signal).then(({ session, messages }) => {
       if (controller.signal.aborted) return
@@ -522,16 +517,18 @@ const PracticeChatPage = () => {
 
   const handleEndDeal = useCallback(async () => {
     const sessionId = currentSession?.id
-    if (!sessionId || isEndingDeal) return
+    if (!sessionId || isEndingDeal || currentSession?.status === 'completed') return
+    if (!window.confirm('结束本场对练并查看复盘？')) return
     setIsEndingDeal(true)
     try {
       await api.endSession(sessionId, dealProgress?.closing?.result || undefined)
       navigate(`/practice/review?sessionId=${sessionId}`)
     } catch (error) {
       console.error('结束对练失败', error)
+      window.alert('结束对练失败，请稍后重试。')
       setIsEndingDeal(false)
     }
-  }, [currentSession?.id, dealProgress?.closing?.result, isEndingDeal, navigate])
+  }, [currentSession?.id, currentSession?.status, dealProgress?.closing?.result, isEndingDeal, navigate])
 
   const handleSendMessage = useCallback((content: string, audioData?: string) => {
     // Add user message to local state
@@ -613,35 +610,6 @@ const PracticeChatPage = () => {
       setIsSummaryLoading(false)
     }
   }, [currentSession])
-
-  /**
-   * 强制结束：不看进度、不看是否谈成，直接结束本场对练，
-   * 结束后立刻打开「阶段总结」界面。
-   */
-  const handleForceEnd = useCallback(async () => {
-    const sessionId = currentSession?.id
-    if (!sessionId || isForceEnding || forceEnded) return
-    if (!window.confirm('强制结束会立刻结束本场对练并生成阶段总结，确定要结束吗？')) return
-
-    setIsForceEnding(true)
-    try {
-      await api.endSession(sessionId)
-      setForceEnded(true)
-      // 结束后自动跳到阶段总结界面
-      await handleGetPhaseSummary()
-    } catch (error) {
-      console.error('强制结束失败', error)
-      window.alert('强制结束失败，请稍后重试')
-    } finally {
-      setIsForceEnding(false)
-    }
-  }, [currentSession?.id, isForceEnding, forceEnded, handleGetPhaseSummary])
-
-  // 只有家长给了终局表态（报名/明确拒绝/还在犹豫）才显示"结束对练并生成报告"
-  const dealClosingReady = Boolean(
-    dealProgress?.closing?.suggest
-    && ['won', 'lost_explicit', 'lost_soft'].includes(dealProgress?.closing?.result || ''),
-  )
 
   const handleCompleteMilestone = useCallback(async (milestoneId: string, outcome: string) => {
     const sessionId = currentSession?.id
@@ -759,10 +727,10 @@ const PracticeChatPage = () => {
             </div>
             <div className="text-sm">
               <p className="font-medium text-gray-900">
-                正在生成客户档案...
+                {currentSession?.customer_context?.preparation?.customer_name || '正在准备模拟角色…'}
               </p>
               <p className="text-gray-500">
-                {getRoleLabel(selectedRoleConfig, 'position_level')} · {getRoleLabel(selectedRoleConfig, 'personality')}
+                {currentSession?.customer_context?.preparation?.target || getRoleLabel(selectedRoleConfig, 'position_level')} · {getRoleLabel(selectedRoleConfig, 'personality')}
               </p>
             </div>
           </div>
@@ -774,7 +742,7 @@ const PracticeChatPage = () => {
         <div className="flex items-center gap-2 text-sm text-gray-600">
           <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-green-50 text-green-700 rounded">
             <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse"></span>
-            {currentSession?.training_mode === 'rejection' ? '拒绝挽回' : currentSession?.training_mode === 'price_objection' ? '价格异议处理' : '完整销售对练'}
+            {currentSession?.training_mode === 'rejection' ? '拒绝挽回' : currentSession?.training_mode === 'price_objection' ? '价格异议处理' : currentSession?.training_mode === 'follow_up' ? '回访与跟进' : '完整销售对练'}
           </span>
           {currentSession?.persona?.name && (
             <span className="text-gray-500">
@@ -808,7 +776,7 @@ const PracticeChatPage = () => {
             onAudioChunk={sendAudioChunk}
             onStopPlayback={handleStopPlayback}
             onPlayAudio={playMessageAudio}
-            isDisabled={currentSession?.status === 'completed' || forceEnded}
+            isDisabled={currentSession?.status === 'completed' || isEndingDeal}
             isSending={isSending}
             isConnected={isConnected}
             connectionError={connectionError}
@@ -822,6 +790,7 @@ const PracticeChatPage = () => {
         </div>
         {/* 右侧栏：三段式（焦点卡 / 进度行 / 折叠区），可收起 */}
         <PracticeSidebar
+          profile={currentSession?.customer_context?.preparation}
           key={currentSession?.id}
           deal={dealProgress}
           guidance={spinGuidance || (currentSession?.training_mode === 'price_objection' ? INITIAL_PRICE_OBJECTION_GUIDANCE : INITIAL_SPIN_GUIDANCE)}
@@ -843,7 +812,7 @@ const PracticeChatPage = () => {
           pendingEvent={pendingMilestoneEvent}
           undoAction={milestoneUndo}
           topics={topics}
-          onToggleTopic={handleToggleTopic}
+          onToggleTopic={sessionActive ? handleToggleTopic : undefined}
           collapsed={isSidebarCollapsed}
           onToggleCollapse={() => setIsSidebarCollapsed((value) => !value)}
         />
@@ -868,22 +837,12 @@ const PracticeChatPage = () => {
           )}
         </div>
         <div className="flex items-center gap-2">
-          {dealClosingReady && (
-            <button
-              onClick={handleEndDeal}
-              disabled={isEndingDeal}
-              className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-all"
-            >
-              {isEndingDeal ? '结束中…' : '结束对练并生成报告'}
-            </button>
-          )}
           <button
-            onClick={handleForceEnd}
-            disabled={currentSession?.status === 'completed' || forceEnded || isForceEnding}
-            title="不管对话进行到哪一步，直接结束并生成阶段总结"
-            className="px-4 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-all"
+            onClick={handleEndDeal}
+            disabled={currentSession?.status === 'completed' || isEndingDeal || isSending}
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
           >
-            {isForceEnding ? '结束中…' : '强制结束'}
+            {isEndingDeal ? '正在生成复盘…' : '结束对练并查看复盘'}
           </button>
           <button
             onClick={handleGetPhaseSummary}
