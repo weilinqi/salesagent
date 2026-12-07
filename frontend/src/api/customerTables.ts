@@ -63,6 +63,27 @@ export interface BatchDeleteResponse {
   remaining_rows: number
 }
 
+export interface FollowUpArchiveItem {
+  table_id: string
+  row_id: string
+  source_table: string
+  customer_name: string
+  grade: string
+  phone: string
+  subject: string
+  follow_up_count: number
+  last_follow_up_at?: string | null
+  archive_type: 'memo' | 'advice'
+}
+
+export interface FollowUpArchiveResponse {
+  items: FollowUpArchiveItem[]
+  total: number
+  page: number
+  page_size: number
+  available_grades: string[]
+}
+
 const api = {
   async listTables(): Promise<CustomerTableSummary[]> {
     const response = await axios.get(API_BASE)
@@ -73,6 +94,36 @@ const api = {
     const form = new FormData()
     form.append('file', file)
     const response = await axios.post(`${API_BASE}/import`, form)
+    return response.data
+  },
+
+  async getFollowUpArchives(params: {
+    keyword?: string
+    grade?: string
+    archiveStatus?: 'all' | 'practiced' | 'unpracticed'
+    followUpFrom?: string
+    followUpTo?: string
+    page?: number
+    pageSize?: number
+  } = {}): Promise<FollowUpArchiveResponse> {
+    const response = await axios.get(`${API_BASE}/follow-up-archives`, {
+      params: {
+        keyword: params.keyword || '',
+        grade: params.grade || '',
+        archive_status: params.archiveStatus || 'all',
+        follow_up_from: params.followUpFrom || undefined,
+        follow_up_to: params.followUpTo || undefined,
+        page: params.page || 1,
+        page_size: params.pageSize || 20,
+      },
+    })
+    return response.data
+  },
+
+  async getFollowUpArchivePdf(tableId: string, rowId: string, signal?: AbortSignal): Promise<Blob> {
+    const response = await axios.get(`${API_BASE}/follow-up-archives/${tableId}/${rowId}/pdf`, {
+      responseType: 'blob', signal,
+    })
     return response.data
   },
 

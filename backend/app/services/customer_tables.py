@@ -23,7 +23,10 @@ MAX_COLUMNS = 80
 MAX_SAMPLE_ROWS = 8
 MAX_EMPTY_COLUMNS_TO_PRESERVE = 2
 MIN_REPEATED_FIELD_ROWS = 3
-MIN_REPEATED_FIELD_COVERAGE = 0.5
+# Repeated in at least 40% of relevant records: low enough to surface useful
+# customer fields, while the three-row minimum prevents one-off prose from
+# changing the table schema.
+MIN_REPEATED_FIELD_COVERAGE = 0.4
 ALLOWED_TYPES = {
     "text", "phone", "email", "date", "datetime", "amount", "number",
     "percentage", "identifier", "url", "status", "person", "company",
@@ -418,7 +421,7 @@ def find_repeated_field_candidates(
 ) -> list[dict[str, Any]]:
     """Find high-confidence repeated labelled fragments suitable for new columns.
 
-    Only fields repeated in at least three non-empty records and half of the
+    Only fields repeated in at least three non-empty records and 40% of the
     source column are returned. This avoids treating one-off prose as a table
     schema change.
     """
@@ -463,6 +466,77 @@ def find_repeated_field_candidates(
                 "coverage": coverage,
             })
             selected_names.add(normalized)
+    return candidates
+
+
+def find_repeated_uncertain_field_candidates(
+    columns: list[dict[str, Any]], row_uncertainties: list[list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """Promote repeated labels in unresolved review cards into editable columns.
+
+    Older imports can store extracted fragments only as review cards, for
+    example ``接待人 / 小陈``.  Those values do not necessarily remain as
+    ``字段：内容`` text in a source cell, so they need a separate scan.  The
+    same conservative rule applies: three rows and 40% of rows containing a
+    pending item.
+    """
+    existing_columns = {
+        _normalized_field_name(str(column.get("source_header") or column.get("label") or "")): column
+        for column in columns
+        if _normalized_field_name(str(column.get("source_header") or column.get("label") or ""))
+    }
+    buckets: dict[str, dict[str, Any]] = {}
+    eligible_rows = 0
+    ignored_labels = {"未确认内容", "内容"}
+
+    for row_index, uncertain_items in enumerate(row_uncertainties):
+        has_pending_item = False
+        seen_in_row: set[str] = set()
+        for item in uncertain_items or []:
+            if item.get("reviewed", False):
+                continue
+            label = _clean_header(str(item.get("label") or ""), "")
+            value = normalize_text(str(item.get("value") or ""))
+            if not label or not value:
+                continue
+            has_pending_item = True
+            normalized = _normalized_field_name(label)
+            if not normalized or label in ignored_labels:
+                continue
+            if normalized in seen_in_row:
+                continue
+            seen_in_row.add(normalized)
+            bucket = buckets.setdefault(normalized, {
+                "label": label,
+                "values": [""] * len(row_uncertainties),
+                "count": 0,
+                "target_column_key": str((existing_columns.get(normalized) or {}).get("key") or ""),
+            })
+            bucket["values"][row_index] = value
+            bucket["count"] += 1
+        if has_pending_item:
+            eligible_rows += 1
+
+    if eligible_rows < MIN_REPEATED_FIELD_ROWS:
+        return []
+
+    candidates: list[dict[str, Any]] = []
+    for normalized, bucket in buckets.items():
+        coverage = bucket["count"] / eligible_rows
+        if bucket["count"] < MIN_REPEATED_FIELD_ROWS or coverage < MIN_REPEATED_FIELD_COVERAGE:
+            continue
+        semantic_type, confidence = infer_column_type(bucket["label"], bucket["values"])
+        candidates.append({
+            "label": bucket["label"],
+            "source_label": "待确认内容",
+            "values": bucket["values"],
+            "semantic_type": semantic_type,
+            "confidence": max(0.8, round(confidence, 3)),
+            "coverage": coverage,
+            "source_kind": "uncertain",
+            "uncertain_label": normalized,
+            "target_column_key": bucket["target_column_key"],
+        })
     return candidates
 
 

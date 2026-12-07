@@ -37,31 +37,64 @@ class OrganizeResponse(BaseModel):
     source_text: str = ""
 
 
-def _cell(columns: list[dict], cells: dict, keywords: tuple[str, ...]) -> str:
-    for column in columns:
-        label = str(column.get("label") or column.get("source_header") or "")
-        if any(keyword in label for keyword in keywords):
-            value = str(cells.get(column.get("key"), "")).strip()
-            if value:
-                return value
+def _cell(columns: list[dict], cells: dict, labels: tuple[str, ...]) -> str:
+    """Match a field by its meaning, not by a substring in an unrelated column."""
+    for wanted in labels:
+        for column in columns:
+            label = str(column.get("label") or column.get("source_header") or "").strip()
+            if label == wanted:
+                value = str(cells.get(column.get("key"), "")).strip()
+                if value:
+                    return value
     return ""
 
 
 def _fallback(columns: list[dict], cells: dict, description: str) -> FollowUpProfile:
-    name = _cell(columns, cells, ("客户姓名", "姓名", "联系人", "客户名"))
-    identity = _cell(columns, cells, ("职务", "职位", "身份", "岗位"))
-    product = _cell(columns, cells, ("产品", "方案", "服务", "项目", "套餐"))
-    history = "；".join(value for value in (
-        _cell(columns, cells, ("需求", "痛点", "备注", "到访备注")),
-        _cell(columns, cells, ("到访日期", "联系日期", "跟进日期")),
-        description.strip(),
-    ) if value)
+    parent = _cell(columns, cells, ("家长信息", "家长", "学生家长"))
+    name = _cell(columns, cells, ("客户姓名", "客户名", "联系人姓名", "联系人", "家长姓名", "姓名")) or parent
+    identity = _cell(columns, cells, ("服务对象", "客户身份", "客户职务", "职务", "职位", "身份", "岗位"))
+    grade = _cell(columns, cells, ("年级", "就读年级"))
+    if not identity and parent:
+        identity = f"{grade}年级学生家长" if grade and "年级" not in grade else f"{grade}学生家长" if grade else "学生家长"
+    product = _cell(columns, cells, ("推销产品", "产品或服务", "产品名称", "产品", "课程名称", "课程", "服务名称", "销售方案", "套餐"))
+    subject = _cell(columns, cells, ("意向学科", "需求学科", "薄弱学科"))
+    if not product and parent and grade and subject:
+        product = f"{subject}课程（具体班型待确认）" if "学科" not in subject and "班" not in subject else "教育机构课程（具体科目和班型待确认）"
+    history_values = [str(cells.get(column.get("key"), "")).strip() for column in columns
+        if any(word in str(column.get("label") or "") for word in ("沟通记录", "跟进记录", "客户需求", "痛点", "备注"))
+        and not any(word in str(column.get("label") or "") for word in ("员工", "销售"))]
+    history = "；".join(value for value in [*history_values, description.strip()] if value)
     progress = "；".join(value for value in (
-        _cell(columns, cells, ("客户等级", "等级", "状态", "阶段")),
-        _cell(columns, cells, ("下次跟进", "下一步")),
+        _cell(columns, cells, ("跟进进度", "当前进度", "跟进状态", "客户状态", "跟进标签", "状态", "阶段")),
+        _cell(columns, cells, ("是否到店", "是否成交")),
     ) if value)
+    if not progress and history_values:
+        progress = history_values[-1][-300:]
     return FollowUpProfile(customer_name=name, identity=identity, product=product,
-                           history_summary=history, current_progress=progress)
+                           history_summary=history, current_progress=progress,
+                           expectation=_cell(columns, cells, ("回访预期", "回访目标", "下次跟进", "下一步")) or
+                           ("确认客户目前的课程需求与下一步安排" if parent else ""))
+
+
+def _supported_value(value: str, evidence: str) -> str:
+    """Keep AI extraction only when it quotes an actual cell value."""
+    value = value.strip()
+    return value if value and value in evidence else ""
+
+
+def _supported_course(value: str, subject: str, evidence: str) -> str:
+    """Allow a course summary, but reject an unrelated or invented course."""
+    value = value.strip()
+    if not value or len(value) > 60 or not any(word in value for word in ("课程", "辅导", "培训", "班", "试听")):
+        return ""
+    if subject and subject not in value and value not in evidence:
+        return ""
+    remainder = value.replace(subject, "") if subject else value
+    for generic in ("教育机构", "课程", "辅导", "培训", "试听", "班型", "班", "（", "）", "待确认", "具体"):
+        remainder = remainder.replace(generic, " ")
+    if any(part not in evidence for part in remainder.split()):
+        return ""
+    return value
 
 
 def _parse_profile(raw: str) -> Optional[FollowUpProfile]:
@@ -128,19 +161,31 @@ async def organize_follow_up(
     try:
         service = get_minimax_service()
         if service.api_key:
-            prompt = """将下列资料整理为回访档案。只输出 JSON；不得补造未提供的具体事实。字段必须为 customer_name、identity、product、history_summary、current_progress、expectation；未知字段留空。\n\n""" + source_text
+            prompt = """将这条客户记录整理成可编辑的回访对练档案，只输出 JSON，字段为 customer_name、identity、product、history_summary、current_progress、expectation。家长信息代表客户；员工姓名代表销售人员，不得混淆。结合年级、薄弱学科和沟通记录，概括客户身份及可推销的教育课程；没有证据时只写课程方向，不写具体机构、品牌或班型。历史沟通摘要应综合多次记录，区分客户真实表态与销售建议话术。当前进度以最后一次实际沟通为准，客户等级 A/B 不是进度；回访预期应针对最新情况提出合理的本次沟通目标。允许概括，不必逐字复制，但不得编造已成交、已试听等事实。\n\n""" + source_text
             if unconfirmed_keys:
                 unconfirmed_labels = [str(item.get("label") or item.get("key")) for item in columns if item.get("key") in unconfirmed_keys]
                 prompt += "\n\n以下字段尚未人工确认：" + "、".join(unconfirmed_labels) + "。它们可作为暂定线索，但不要写成确定事实。"
             organized = _parse_profile(await service.chat([
                 {"role": "system", "content": "你是严谨的销售回访助手，只根据输入资料归纳。"},
                 {"role": "user", "content": prompt},
-            ], model="MiniMax-M3", temperature=0.2, max_tokens=700))
+            ], model="MiniMax-M3", temperature=0.2, max_tokens=1100))
             if organized:
-                profile = FollowUpProfile(**{
-                    field: getattr(organized, field) or getattr(fallback, field)
-                    for field in FollowUpProfile.model_fields
-                })
+                subject = _cell(columns, cells, ("意向学科", "需求学科", "薄弱学科"))
+                explicit_product = _cell(columns, cells, ("推销产品", "产品或服务", "产品名称", "产品", "课程名称", "课程", "服务名称", "销售方案", "套餐"))
+                explicit_progress = _cell(columns, cells, ("跟进进度", "当前进度", "跟进状态", "客户状态", "跟进标签", "状态", "阶段"))
+                explicit_expectation = _cell(columns, cells, ("回访预期", "回访目标", "下次跟进", "下一步"))
+                customer_evidence = "\n".join(str(cells.get(item.get("key"), "")) for item in columns
+                    if not any(word in str(item.get("label") or "") for word in ("员工", "销售", "负责", "电话")))
+                if request.description.strip():
+                    customer_evidence += "\n" + request.description.strip()
+                profile = FollowUpProfile(
+                    customer_name=fallback.customer_name or _supported_value(organized.customer_name, customer_evidence),
+                    identity=fallback.identity or _supported_value(organized.identity, customer_evidence),
+                    product=explicit_product or _supported_course(organized.product, subject, customer_evidence) or fallback.product,
+                    history_summary=organized.history_summary or fallback.history_summary,
+                    current_progress=explicit_progress or organized.current_progress or fallback.current_progress,
+                    expectation=explicit_expectation or organized.expectation or fallback.expectation,
+                )
     except Exception:
         # A usable, editable draft is preferable to blocking the sales workflow.
         pass

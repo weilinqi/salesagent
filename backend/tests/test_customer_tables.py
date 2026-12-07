@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 import uuid
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -18,7 +19,13 @@ from app.api.v1.customers import router, _batch_delete_rows, _confirm_all_uncert
 from app.core.security import create_access_token
 from app.database import Base, get_db
 from app.models import CustomerTable, CustomerTableRow, User
-from app.services.customer_tables import analyze_table, is_uncertainty_actionable
+from app.models.practice import PracticeSession
+from app.services.customer_tables import (
+    analyze_table,
+    find_repeated_field_candidates,
+    find_repeated_uncertain_field_candidates,
+    is_uncertainty_actionable,
+)
 
 
 class CustomerTableServiceTests(unittest.IsolatedAsyncioTestCase):
@@ -75,6 +82,40 @@ class CustomerTableServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(date_column["derived_from"], "沟通记录")
         self.assertEqual(result["rows"][1]["cells"][date_column["key"]], "5/13")
         self.assertEqual(result["rows"][2]["cells"][next_column["key"]], "5/16")
+
+    async def test_repeated_labelled_values_at_forty_percent_become_columns(self):
+        candidates = find_repeated_field_candidates(
+            [{"key": "col_1", "label": "Notes", "source_header": "Notes"}],
+            [
+                ["FollowUpDate: 5/11"],
+                ["General discussion"],
+                ["FollowUpDate: 5/13"],
+                ["General discussion"],
+                ["FollowUpDate: 5/15"],
+                ["General discussion"],
+                ["General discussion"],
+            ],
+        )
+        candidate = next(item for item in candidates if item["label"] == "FollowUpDate")
+        self.assertEqual(candidate["source_label"], "Notes")
+        self.assertGreaterEqual(candidate["coverage"], 0.4)
+        self.assertEqual(candidate["values"][4], "5/15")
+
+    def test_repeated_pending_labels_become_customer_columns(self):
+        candidates = find_repeated_uncertain_field_candidates(
+            [{"key": "col_notes", "label": "备注", "source_header": "备注"}],
+            [
+                [{"label": "接待人", "value": "小陈", "reviewed": False}],
+                [{"label": "接待人", "value": "小王", "reviewed": False}],
+                [{"label": "下次跟进", "value": "下周再问", "reviewed": False}],
+                [{"label": "接待人", "value": "小刘", "reviewed": False}],
+                [{"label": "下次跟进", "value": "2026-11-20", "reviewed": False}],
+            ],
+        )
+        receptionist = next(item for item in candidates if item["label"] == "接待人")
+        self.assertEqual(receptionist["source_label"], "待确认内容")
+        self.assertEqual(receptionist["source_kind"], "uncertain")
+        self.assertEqual(receptionist["values"][:2], ["小陈", "小王"])
 
     def test_recognized_annotated_dates_are_not_counted_as_pending(self):
         column = {"key": "col_date", "semantic_type": "date", "confidence": 0.97}
@@ -175,6 +216,78 @@ class CustomerTableApiTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertIsNone(db.get(CustomerTable, table_id))
 
+    def test_follow_up_archive_lists_all_table_customers_and_generates_the_right_pdf(self):
+        table_id = str(uuid.uuid4())
+        completed_row_id = str(uuid.uuid4())
+        advice_row_id = str(uuid.uuid4())
+        with self.sessions() as db:
+            table = CustomerTable(
+                id=table_id,
+                user_id=self.user_id,
+                name="客户到访记录",
+                columns=[
+                    {"key": "name", "label": "客户姓名", "semantic_type": "person", "confidence": 1},
+                    {"key": "grade", "label": "客户等级", "semantic_type": "status", "confidence": 1},
+                    {"key": "phone", "label": "客户电话", "semantic_type": "phone", "confidence": 1},
+                    {"key": "subject", "label": "薄弱学科", "semantic_type": "text", "confidence": 1},
+                ],
+                row_count=2,
+            )
+            db.add(table)
+            db.add_all([
+                CustomerTableRow(
+                    id=completed_row_id, table_id=table_id, position=1,
+                    cells={"name": "张女士", "grade": "A", "phone": "13800138000", "subject": "数学"},
+                    original_cells={}, uncertain=[],
+                ),
+                CustomerTableRow(
+                    id=advice_row_id, table_id=table_id, position=2,
+                    cells={"name": "李先生", "grade": "B", "phone": "13900139000", "subject": "英语"},
+                    original_cells={}, uncertain=[],
+                ),
+                PracticeSession(
+                    id=str(uuid.uuid4()), scenario_id="archive-scenario", user_id=self.user_id,
+                    status="completed", ended_at=datetime.utcnow(),
+                    customer_context={"training_mode": "follow_up", "preparation": {"goal": "约定演示时间"}},
+                    user_context={"follow_up_source": {"tableId": table_id, "rowId": completed_row_id}},
+                ),
+                # A source from another user/table must never be joined merely because
+                # a customer happens to have the same display name.
+                PracticeSession(
+                    id=str(uuid.uuid4()), scenario_id="archive-scenario", user_id=self.other_id,
+                    status="completed", ended_at=datetime.utcnow(),
+                    customer_context={"training_mode": "follow_up"},
+                    user_context={"follow_up_source": {"tableId": table_id, "rowId": advice_row_id}},
+                ),
+            ])
+            db.commit()
+
+        archive = self.client.get(
+            "/api/v1/customer-tables/follow-up-archives?grade=A",
+            headers=self.headers(self.user_id),
+        )
+        self.assertEqual(archive.status_code, 200, archive.text)
+        self.assertEqual(archive.json()["total"], 1)
+        self.assertEqual(archive.json()["items"][0]["customer_name"], "张女士")
+        self.assertEqual(archive.json()["items"][0]["archive_type"], "memo")
+
+        all_customers = self.client.get(
+            "/api/v1/customer-tables/follow-up-archives",
+            headers=self.headers(self.user_id),
+        )
+        self.assertEqual(all_customers.status_code, 200, all_customers.text)
+        by_name = {item["customer_name"]: item for item in all_customers.json()["items"]}
+        self.assertEqual(by_name["李先生"]["archive_type"], "advice")
+        self.assertEqual(by_name["张女士"]["follow_up_count"], 1)
+
+        memo_pdf = self.client.get(
+            f"/api/v1/customer-tables/follow-up-archives/{table_id}/{completed_row_id}/pdf",
+            headers=self.headers(self.user_id),
+        )
+        self.assertEqual(memo_pdf.status_code, 200, memo_pdf.text)
+        self.assertEqual(memo_pdf.headers["content-type"], "application/pdf")
+        self.assertTrue(memo_pdf.content.startswith(b"%PDF"))
+
 
     def test_batch_helpers_confirm_and_delete_rows(self):
         table_id = str(uuid.uuid4())
@@ -211,6 +324,78 @@ class CustomerTableApiTests(unittest.TestCase):
             self.assertEqual(result.deleted_count, 2)
             self.assertEqual(result.remaining_rows, 0)
             self.assertEqual(db.query(CustomerTableRow).filter(CustomerTableRow.table_id == table_id).count(), 0)
+    def test_derive_repeated_pending_fields_adds_columns_and_resolves_cards(self):
+        table_id = str(uuid.uuid4())
+        rows_data = [
+            ("小陈", "2026-11-20"),
+            ("小王", "下周再问"),
+            ("", "2026-11-19"),
+            ("小刘", ""),
+            ("小陈", "11月底"),
+        ]
+        with self.sessions() as db:
+            table = CustomerTable(
+                id=table_id,
+                user_id=self.user_id,
+                name="待确认字段整理",
+                columns=[{
+                    "key": "col_notes",
+                    "label": "备注",
+                    "source_header": "备注",
+                    "semantic_type": "note",
+                    "confidence": 0.9,
+                }, {
+                    "key": "col_receptionist",
+                    "label": "接待人",
+                    "source_header": "接待人",
+                    "semantic_type": "person",
+                    "confidence": 0.9,
+                }],
+                row_count=len(rows_data),
+            )
+            db.add(table)
+            for position, (receptionist, follow_up) in enumerate(rows_data, start=1):
+                uncertain = []
+                if receptionist:
+                    uncertain.append({
+                        "column_key": "col_notes",
+                        "label": "接待人",
+                        "value": receptionist,
+                        "reason": "需要确认",
+                        "reviewed": False,
+                    })
+                if follow_up:
+                    uncertain.append({
+                        "column_key": "col_notes",
+                        "label": "下次跟进",
+                        "value": follow_up,
+                        "reason": "需要确认",
+                        "reviewed": False,
+                    })
+                db.add(CustomerTableRow(
+                    id=str(uuid.uuid4()),
+                    table_id=table_id,
+                    position=position,
+                    cells={"col_notes": "", "col_receptionist": ""},
+                    original_cells={"col_notes": "", "col_receptionist": ""},
+                    uncertain=uncertain,
+                ))
+            db.commit()
+
+        response = self.client.post(
+            f"/api/v1/customer-tables/{table_id}/columns/derive-repeated-fields",
+            headers=self.headers(self.user_id),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        detail = response.json()
+        columns_by_label = {column["label"]: column for column in detail["columns"]}
+        self.assertIn("接待人", columns_by_label)
+        self.assertIn("下次跟进", columns_by_label)
+        self.assertEqual(sum(column["label"] == "接待人" for column in detail["columns"]), 1)
+        self.assertEqual(detail["rows"][0]["cells"]["col_receptionist"], "小陈")
+        self.assertEqual(detail["rows"][2]["cells"][columns_by_label["下次跟进"]["key"]], "2026-11-19")
+        self.assertEqual(detail["uncertain_count"], 0)
+
     def test_batch_confirm_and_batch_delete_are_transactional_and_owned(self):
         imported = self._import_phone_table()
         table_id = imported["id"]
