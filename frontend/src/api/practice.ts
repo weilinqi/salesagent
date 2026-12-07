@@ -237,6 +237,14 @@ const api = {
   },
 
   /**
+   * 读取该会话已累计的练习秒数（重新进入时续上计时）
+   */
+  async getTimer(sessionId: string): Promise<number> {
+    const response = await axios.get(`${API_BASE}/practice/sessions/${sessionId}/timer`)
+    return Number(response.data?.seconds || 0)
+  },
+
+  /**
    * 上报对话页实际停留秒数（暂停不计）。后端取最大值，重复上报不会算重。
    */
   async reportTimer(sessionId: string, seconds: number, pausedSeconds = 0): Promise<void> {

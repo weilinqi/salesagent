@@ -259,6 +259,14 @@ const PracticePage = () => {
           </div>
         )}
 
+        {/* 从访前准备带入资料时给出提示，让合并效果可见 */}
+        {currentStep !== 'select' && Object.values(initialProfile).some((value) => Boolean(value)) && (
+          <div className="mb-6 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px]">访前准备 · 内部</span>
+            <span>已从「SPIN 访前准备」带入客户资料，下面可以直接修改</span>
+          </div>
+        )}
+
         {/* Step 1: Scenario Selection */}
         {currentStep === 'select' && (
           <div>

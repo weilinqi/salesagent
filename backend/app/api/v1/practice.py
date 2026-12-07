@@ -357,6 +357,23 @@ class TimerReport(BaseModel):
     paused_seconds: int = 0
 
 
+@router.get("/sessions/{session_id}/timer")
+async def get_practice_timer(session_id: UUID, db: Session = Depends(get_db)):
+    """读取该会话已累计的练习秒数（重新进入对话时用来续上计时）。"""
+    from app.models.practice import PracticeTimer
+
+    session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+
+    timer = db.query(PracticeTimer).filter(PracticeTimer.session_id == str(session_id)).first()
+    return {
+        "session_id": str(session_id),
+        "seconds": int((timer.seconds if timer else 0) or 0),
+        "paused_seconds": int((timer.paused_seconds if timer else 0) or 0),
+    }
+
+
 @router.post("/sessions/{session_id}/timer")
 async def report_practice_timer(session_id: UUID, payload: TimerReport,
                                db: Session = Depends(get_db)):

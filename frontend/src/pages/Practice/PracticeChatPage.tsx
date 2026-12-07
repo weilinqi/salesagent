@@ -149,6 +149,7 @@ const PracticeChatPage = () => {
     elapsedRef.current = elapsedSeconds
   }, [elapsedSeconds])
 
+
   // 计时：只在会话进行中且未暂停时累加（暂停期间说话也不计入）
   useEffect(() => {
     if (!sessionActive || timerPaused) return
@@ -196,6 +197,21 @@ const PracticeChatPage = () => {
   const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
+
+  // 进入会话后先把已累计的时长读回来，避免每次进来都从 00:00 重新开始
+  useEffect(() => {
+    const sessionId = loadedSessionId && currentSession?.id === loadedSessionId ? loadedSessionId : null
+    if (!sessionId) return
+    let cancelled = false
+    api.getTimer(sessionId)
+      .then((seconds) => {
+        if (cancelled || !seconds) return
+        setElapsedSeconds((current) => (seconds > current ? seconds : current))
+        lastReportedRef.current = Math.max(lastReportedRef.current, seconds)
+      })
+      .catch(() => { /* 没有历史计时就从 0 开始 */ })
+    return () => { cancelled = true }
+  }, [loadedSessionId, currentSession?.id])
 
 
   // 话题卡：进入对练后异步加载/生成，不阻塞开练。
