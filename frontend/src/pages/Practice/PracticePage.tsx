@@ -6,7 +6,7 @@
  *
  * Story: 1.1 场景选择与配置
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { usePracticeStore } from '../../stores/practiceStore'
 import { useSpinStore } from '../../stores/spinStore'
@@ -14,6 +14,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { RoleConfig, PracticeSessionContext } from '../../api/practice'
 import practiceApi from '../../api/practice'
 import { organizeFollowUp } from '../../api/followUps'
+import customerTableApi from '../../api/customerTables'
 
 import VoiceSelector, { VOICE_OPTIONS } from '../../components/business/practice/VoiceSelector'
 import CustomerPreparation, { PreparationProfile, Background } from '../../components/business/practice/CustomerPreparation'
@@ -79,7 +80,10 @@ const PracticePage = () => {
   const navigate = useNavigate()
   const location = useLocation()
   const spin = useSpinStore()
-  const previous: PracticeSessionContext = (location.state as PracticeSessionContext | null) || {
+  const routeState = location.state as (PracticeSessionContext & { showModuleSelection?: boolean }) | null
+  const showModuleSelection = routeState?.showModuleSelection === true
+  const autoSelectedEntry = useRef<string | null>(null)
+  const previous: PracticeSessionContext = showModuleSelection ? {} : routeState || {
     customerContext: spin.customerContext || undefined,
     investigationResult: spin.investigationResult || undefined,
   }
@@ -116,6 +120,9 @@ const PracticePage = () => {
     const saved = previous?.userContext?.follow_up_bubbles
     return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : []
   })
+  const [isOpeningFollowUpArchive, setIsOpeningFollowUpArchive] = useState(false)
+  const [followUpBackground, setFollowUpBackground] = useState<Background | null>(null)
+  const [followUpArchiveUrl, setFollowUpArchiveUrl] = useState('')
   const moduleTitle = trainingMode === 'follow_up' ? '回访与跟进' : trainingMode === 'rejection' ? '拒绝挽回' : trainingMode === 'price_objection' ? '价格异议处理' : '完整销售对练'
   const moduleProfileHistory = profileHistory.filter(entry => entry.trainingMode === trainingMode)
   const [currentStep, setCurrentStep] = useState<Step>('select')
@@ -130,6 +137,10 @@ const PracticePage = () => {
     setProfileHistory(readProfileHistory(user?.id))
     setShowProfileHistory(false)
   }, [user?.id])
+
+  useEffect(() => () => {
+    if (followUpArchiveUrl) URL.revokeObjectURL(followUpArchiveUrl)
+  }, [followUpArchiveUrl])
 
   // Navigate to chat page when session is ready
   useEffect(() => {
@@ -150,8 +161,11 @@ const PracticePage = () => {
   }
 
   useEffect(() => {
-    if (isFollowUp && currentStep === 'select' && scenarios.length > 0) chooseModule('follow_up')
-  }, [isFollowUp, currentStep, scenarios.length])
+    if (!showModuleSelection && isFollowUp && currentStep === 'select' && scenarios.length > 0 && autoSelectedEntry.current !== location.key) {
+      autoSelectedEntry.current = location.key
+      chooseModule('follow_up')
+    }
+  }, [isFollowUp, currentStep, scenarios.length, location.key, showModuleSelection])
 
   useEffect(() => {
     if (!source.tableId || !source.rowId) return
@@ -223,10 +237,44 @@ const PracticePage = () => {
     } finally { setIsStarting(false) }
   }
 
+  const openFollowUpArchive = async () => {
+    if (!source.tableId || !source.rowId) return
+    setIsOpeningFollowUpArchive(true)
+    setStartError(null)
+    try {
+      // Request through axios so the current login token is included. Directly
+      // opening the API URL in a new browser tab drops the Authorization header.
+      const blob = await customerTableApi.getFollowUpArchivePdf(source.tableId, source.rowId, undefined, {
+        profile: draft, background: followUpBackground || undefined, bubbles: followUpBubbles,
+      })
+      const nextUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      setFollowUpArchiveUrl(nextUrl)
+    } catch (error) {
+      setStartError(error instanceof Error ? `回访纪要暂时无法打开：${error.message}` : '回访纪要暂时无法打开，请稍后重试。')
+    } finally {
+      setIsOpeningFollowUpArchive(false)
+    }
+  }
+
+  const closeFollowUpArchive = () => {
+    setFollowUpArchiveUrl('')
+  }
+
   const handleReset = () => {
+    autoSelectedEntry.current = location.key
     resetSession()
     setCurrentStep('select')
     setStartError(null)
+    setShowProfileHistory(false)
+    setShowVoiceSelector(false)
+    setFollowUpArchiveUrl('')
+    setFollowUpBackground(null)
+    setFollowUpBubbles([])
+    setIsLoadingFollowUp(false)
+    setDraft({})
+    setTrainingMode('full')
+    setPreparationRevision(value => value + 1)
+    navigate('/practice', { replace: true, state: { showModuleSelection: true } })
   }
 
   return (
@@ -295,14 +343,14 @@ const PracticePage = () => {
         {currentStep === 'configure' && (
           <div className="bg-white rounded-xl shadow-sm p-6">
             <div className="mb-6">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                 <div>
                   <h2 className="text-lg font-semibold text-gray-900">准备针对性对练</h2>
                   <p className="text-sm text-gray-500 mt-1">
                     当前模块: <span className="font-medium text-primary">{moduleTitle}</span>
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {trainingMode === 'follow_up' && (
                     <button
                       type="button"
@@ -315,11 +363,12 @@ const PracticePage = () => {
                   {source.tableId && source.rowId && (
                     <button
                       type="button"
-                      onClick={() => window.open(`/api/v1/customer-tables/follow-up-archives/${source.tableId}/${source.rowId}/pdf`, '_blank', 'noopener,noreferrer')}
-                      className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600"
+                      onClick={() => void openFollowUpArchive()}
+                      disabled={isOpeningFollowUpArchive}
+                      className="whitespace-nowrap rounded-lg bg-indigo-600 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
                       title="已回访会显示完整纪要；尚未回访会显示回访建议"
                     >
-                      回访纪要 PDF
+                      {isOpeningFollowUpArchive ? '正在生成 PDF…' : '回访纪要 PDF'}
                     </button>
                   )}
                   <button
@@ -339,10 +388,8 @@ const PracticePage = () => {
                     历史填写
                   </button>
                   <button
-                    onClick={() => {
-                      resetSession()
-                      setCurrentStep('select')
-                    }}
+                    type="button"
+                    onClick={handleReset}
                     className="text-sm text-gray-500 hover:text-gray-700"
                   >
                     返回选择模块
@@ -388,7 +435,7 @@ const PracticePage = () => {
             </div>
 
             {isLoadingFollowUp ? <p role="status" className="rounded-lg bg-blue-50 p-4 text-sm text-blue-800">正在根据所选客户记录整理回访信息…</p> :
-              <CustomerPreparation key={preparationRevision} trainingMode={trainingMode} onProfileChange={setDraft} initialProfile={draft} onStart={startPractice} starting={isStarting} />}
+              <CustomerPreparation key={preparationRevision} trainingMode={trainingMode} onProfileChange={setDraft} onBackgroundChange={setFollowUpBackground} initialProfile={draft} onStart={startPractice} starting={isStarting} />}
             {showVoiceSelector && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="AI 声线选择">
               <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
                 <div className="mb-5 flex items-center justify-between gap-4">
@@ -397,6 +444,12 @@ const PracticePage = () => {
                 </div>
                 <VoiceSelector selectedVoice={selectedRoleConfig?.voice || 'male-qn-qingse'} onChange={handleVoiceChange} />
               </div>
+            </div>}
+            {followUpArchiveUrl && <div role="dialog" aria-modal="true" aria-label="回访纪要 PDF" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6">
+              <section className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+                <header className="flex items-center justify-between gap-4 border-b px-5 py-3"><div><h3 className="font-semibold text-gray-900">回访纪要 PDF</h3><p className="mt-0.5 text-xs text-gray-500">已回访显示完整纪要；未完成时显示当前客户的回访建议。</p></div><div className="flex items-center gap-2"><a href={followUpArchiveUrl} download="回访纪要.pdf" className="rounded-lg border px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">下载</a><button type="button" onClick={closeFollowUpArchive} className="rounded-lg bg-gray-900 px-3 py-2 text-sm text-white hover:bg-gray-700">关闭</button></div></header>
+                <iframe title="回访纪要 PDF" src={followUpArchiveUrl} className="min-h-0 flex-1 bg-gray-100" />
+              </section>
             </div>}
           </div>
         )}

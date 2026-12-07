@@ -59,7 +59,7 @@ function localPriceComparison(profile: PreparationProfile): PriceComparison | un
   }
 }
 
-export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background) => Promise<void>; starting: boolean }) {
+export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange, onBackgroundChange }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; onBackgroundChange?: (background: Background | null) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background) => Promise<void>; starting: boolean }) {
   const [profile, setProfile] = useState<PreparationProfile>(() => ({ ...empty, ...initialProfile }))
   const [message, setMessage] = useState('')
   const [questions, setQuestions] = useState<string[]>([])
@@ -77,6 +77,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const current = useRef(profile)
   current.current = profile
   useEffect(() => { onProfileChange?.(profile) }, [profile, onProfileChange])
+  useEffect(() => { onBackgroundChange?.(background) }, [background, onBackgroundChange])
   const brandsDiffer = isKnown(profile.price_brand_a) && isKnown(profile.price_brand_b) && profile.price_brand_a.trim().toLowerCase() !== profile.price_brand_b.trim().toLowerCase()
   const priceFieldReady = (key: keyof PreparationProfile) => {
     if (key === 'price_concern') return isKnown(profile[key])

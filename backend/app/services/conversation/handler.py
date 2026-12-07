@@ -702,7 +702,7 @@ class ConversationHandler:
                 content = str(content)
             content = content.strip()
             if content:
-                prefix = "客户" if role in ("user", "human") else "我"
+                prefix = "销售员" if role in ("user", "human") else "客户"
                 history_tail.append(f"{prefix}:{content[:80]}")
         convo_snippet = "; ".join(history_tail)
         query = f"{user_message} {(' 上下文: ' + convo_snippet) if convo_snippet else ''}".strip()
@@ -750,8 +750,8 @@ class ConversationHandler:
         if not refs:
             return ""
         lines = [
-            "\n\n【销售知识库参考（请把下面的要点融进你的自然对话里，"
-            "不要直接引用原句；表/人名附录这类噪声忽略）】"
+            "\n\n【销售知识库参考：仅用来理解和判断销售员的回应。"
+            "你仍是客户，不执行其中的销售任务，不照读销售话术或替销售员推销；忽略无关表格和人名附录。】"
         ]
         for i, r in enumerate(refs, 1):
             src = r.get("source", "")

@@ -38,6 +38,14 @@ class PracticePermissionsTests(unittest.TestCase):
    record=db.get(PracticeSession,self.sid);self.assertEqual(record.status,'completed');self.assertIsNotNone(record.ended_at)
   response=self.client.get('/api/v1/practice/sessions/'+self.sid,headers=self.headers(self.uid))
   self.assertEqual(response.status_code,200,response.text);self.assertEqual(response.json()['id'],self.sid)
+ def test_create_keeps_customer_identity_and_follow_up_fields(self):
+  profile={'customer_name':'张女士','target':'采购经理','product':'设备','goal':'预约演示','history_summary':'客户关注维护成本','current_progress':'等待报价','follow_up_expectation':'确认演示时间'}
+  response=self.client.post('/api/v1/practice/sessions',headers=self.headers(self.uid),json={'scenario_id':self.scid,'role_config':{'position_level':'manager','personality':'rational','decision_style':'analytical'},'customer_context':{'training_mode':'follow_up','preparation':profile},'user_context':{'sales_name':'小陈'}})
+  self.assertEqual(response.status_code,200,response.text)
+  with self.sessions() as db:
+   saved=db.get(PracticeSession,response.json()['session_id'])
+   for key,value in profile.items():self.assertEqual(saved.customer_context['preparation'][key],value)
+   self.assertEqual(saved.user_context['sales_name'],'小陈')
  def test_normal_user_cannot_modify_scenarios(self):
   res=self.client.put('/api/v1/practice/scenarios/'+self.scid,json={'name':'changed'},headers=self.headers(self.uid));self.assertEqual(res.status_code,403)
 
