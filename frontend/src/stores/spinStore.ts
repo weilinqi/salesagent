@@ -2,7 +2,9 @@
  * SPIN Store - Zustand state management for SPIN preparation
  */
 import { create } from 'zustand'
+import axios from 'axios'
 import { spinApi, CustomerContext, SpinQuestionList, InvestigationResult } from '../api/spin'
+import type { Background } from '../components/business/practice/CustomerPreparation'
 
 interface SpinState {
   // 步骤
@@ -18,6 +20,8 @@ interface SpinState {
   // 调查状态
   isInvestigating: boolean
   investigationResult: InvestigationResult | null
+  /** 统一的公开资料（带来源），来自 /practice/preparation/background */
+  background: Background | null
   investigateError: string | null
   investigate: (customerName: string) => Promise<void>
 
@@ -49,6 +53,7 @@ export const useSpinStore = create<SpinState>((set, get) => ({
 
   isInvestigating: false,
   investigationResult: null,
+  background: null,
   investigateError: null,
   investigate: async (customerName) => {
     if (!customerName.trim()) {
@@ -56,7 +61,7 @@ export const useSpinStore = create<SpinState>((set, get) => ({
       return
     }
 
-    set({ isInvestigating: true, investigateError: null, investigationResult: null })
+    set({ isInvestigating: true, investigateError: null, investigationResult: null, background: null })
 
     try {
       // Step 1: 先调用后端 MCP 搜索接口获取网络上下文
@@ -89,6 +94,23 @@ export const useSpinStore = create<SpinState>((set, get) => ({
           investigationResult: result.data,
           isInvestigating: false,
           currentStep: 'investigation'
+        })
+
+        // 统一调研：额外拉一份带来源的公开资料（失败不影响主流程）
+        const organization = (result.data as { company?: string }).company || customerName
+        const target = (result.data as { title?: string; name?: string }).title
+          || (result.data as { name?: string }).name || ''
+        const needs = ((result.data as { potential_pains?: string[] }).potential_pains || []).join('、')
+        void axios.post('/api/v1/practice/preparation/background', {
+          target,
+          organization,
+          product: '',
+          needs,
+          training_mode: 'full',
+        }).then((resp) => {
+          set({ background: resp.data as Background })
+        }).catch(() => {
+          // 公开资料不可用时保持为空，页面自动回退到原有展示
         })
       } else {
         set({
@@ -156,6 +178,7 @@ export const useSpinStore = create<SpinState>((set, get) => ({
     customerContext: null,
     isInvestigating: false,
     investigationResult: null,
+    background: null,
     investigateError: null,
     confirmedPains: [],
     questionList: null,
