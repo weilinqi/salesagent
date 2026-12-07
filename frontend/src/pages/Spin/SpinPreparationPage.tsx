@@ -49,6 +49,7 @@ const SpinPreparationPage = () => {
     setCustomerContext,
     isInvestigating,
     investigationResult,
+    background,
     investigateError,
     investigate,
     confirmedPains,
@@ -217,6 +218,46 @@ const SpinPreparationPage = () => {
         {currentStep === 'investigation' && investigationResult && (
           <div className="bg-white rounded-xl shadow-sm p-6">
             <h2 className="text-lg font-semibold text-gray-900 mb-6">调研结果确认</h2>
+
+            {/* 统一调研结果：带来源的公开资料（与对练准备共用同一套接口） */}
+            {background && (
+              <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-medium text-amber-900">
+                    公开资料：{background.organization || '未命名对象'}
+                  </h3>
+                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700">
+                    外部网络 · 仅供参考
+                  </span>
+                </div>
+                {background.overview?.summary && (
+                  <p className="mt-2 text-sm leading-relaxed text-gray-700">{background.overview.summary}</p>
+                )}
+                {!background.overview?.summary && background.basic_background && (
+                  <p className="mt-2 text-sm leading-relaxed text-gray-700">{background.basic_background}</p>
+                )}
+                {!!background.sources?.length && (
+                  <ul className="mt-2 space-y-1 text-xs">
+                    {background.sources.slice(0, 4).map((source) => (
+                      <li key={source.url}>
+                        <a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">
+                          {source.title}
+                        </a>
+                        <span className="text-gray-500"> · {source.date || '日期未提供'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {background.notice && (
+                  <p className="mt-2 text-xs text-amber-700">{background.notice}</p>
+                )}
+                {background.checked_at && (
+                  <p className="mt-1 text-xs text-gray-400">
+                    查询时间：{new Date(background.checked_at).toLocaleString()}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="mb-6 p-4 bg-gray-50 rounded-lg">
               <div className="flex items-center justify-between mb-4">
