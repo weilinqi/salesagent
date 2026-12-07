@@ -289,6 +289,7 @@ def render_follow_up_archive_pdf(
             ("客户姓名", name),
             ("客户等级", customer.get("grade")),
             ("联系电话", customer.get("phone")),
+            ("学生年级", (customer.get("profile") or {}).get("grade")),
             ("关注学科／需求", customer.get("subject")),
             ("关联机构", customer_profile.get("organization")),
             ("已有沟通记录", customer_profile.get("history_summary")),

@@ -4,14 +4,13 @@
  * Features:
  * - Document list and status
  * - Knowledge search
- * - SPIN question generation
  * - Integration with practice scenarios
  *
  * Story: Knowledge Base Integration
  */
 import { useState, useEffect, useRef } from 'react'
 import api, { createKnowledgeMonitor, initialKnowledgeState } from '../../api/knowledge'
-import type { SearchResult, SpinQuestions, SearchMode, WebSearchResult } from '../../api/knowledge'
+import type { SearchResult, SearchMode, WebSearchResult } from '../../api/knowledge'
 
 const KnowledgeBasePage = () => {
   const [activeTab, setActiveTab] = useState('search')
@@ -36,18 +35,9 @@ const KnowledgeBasePage = () => {
   const [uploadMessage, setUploadMessage] = useState('')
   const [uploadError, setUploadError] = useState('')
   const uploadInputRef = useRef<HTMLInputElement>(null)
-  // SPIN form state
-  const [spinIndustry, setSpinIndustry] = useState('')
-  const [spinScale, setSpinScale] = useState('')
-  const [spinPainPoints, setSpinPainPoints] = useState('')
-  const [spinQuestions, setSpinQuestions] = useState<SpinQuestions | null>(null)
-  const [isGeneratingSpin, setIsGeneratingSpin] = useState(false)
-  const [spinError, setSpinError] = useState<string | null>(null)
-
   const tabs = [
     { key: 'search', label: '知识检索' },
     { key: 'documents', label: '文档管理' },
-    { key: 'spin', label: 'SPIN问题生成' }
   ]
 
   useEffect(() => {
@@ -109,33 +99,6 @@ const KnowledgeBasePage = () => {
       setIsUploadingPdf(false)
     }
   }
-  const handleGenerateSpin = async () => {
-    if (!spinIndustry || !spinScale || !spinPainPoints) {
-      alert('请填写完整的客户信息')
-      return
-    }
-
-    setIsGeneratingSpin(true)
-    setSpinError(null)
-    try {
-      const painPointsList = spinPainPoints.split(',').map(p => p.trim()).filter(Boolean)
-      const response = await api.generateSpinQuestions({
-        customer_industry: spinIndustry,
-        customer_scale: spinScale,
-        pain_points: painPointsList
-      })
-      setSpinQuestions(response)
-    } catch (error: any) {
-      console.error('SPIN generation failed:', error)
-      setSpinQuestions(null)
-      setSpinError(
-        error?.response?.data?.detail || error?.message || 'SPIN 生成失败'
-      )
-    } finally {
-      setIsGeneratingSpin(false)
-    }
-  }
-
   const renderSearchTab = () => (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -345,114 +308,6 @@ const KnowledgeBasePage = () => {
     </div>
   )
 
-  const renderSpinTab = () => (
-    <div className="space-y-6">
-      <div className="bg-white p-6 rounded-lg border border-gray-200">
-        <h3 className="text-lg font-semibold text-gray-900 mb-4">客户背景信息</h3>
-        <div className="grid md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">客户行业</label>
-            <input
-              type="text"
-              value={spinIndustry}
-              onChange={(e) => setSpinIndustry(e.target.value)}
-              placeholder="例如：制造业、互联网、金融"
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">公司规模</label>
-            <input
-              type="text"
-              value={spinScale}
-              onChange={(e) => setSpinScale(e.target.value)}
-              placeholder="例如：50-100人、上市公司、初创企业"
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-        </div>
-        <div className="mt-4">
-          <label className="block text-sm font-medium text-gray-700 mb-1">痛点（逗号分隔）</label>
-          <textarea
-            value={spinPainPoints}
-            onChange={(e) => setSpinPainPoints(e.target.value)}
-            placeholder="例如：成单周期长、客户转化率低、销售团队能力参差不齐"
-            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/20"
-            rows={3}
-          />
-        </div>
-        <button
-          onClick={handleGenerateSpin}
-          disabled={isGeneratingSpin}
-          className="mt-4 w-full py-3 bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50 flex items-center justify-center gap-2"
-        >
-          {isGeneratingSpin ? (
-            <>
-              <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-              生成中...
-            </>
-          ) : (
-            <>
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-              </svg>
-              生成SPIN问题
-            </>
-          )}
-        </button>
-      </div>
-
-      {spinError && (
-        <div className="bg-red-50 border border-red-200 rounded-lg p-4 text-sm text-red-700">
-          SPIN 生成失败：{spinError}
-          <button onClick={handleGenerateSpin} className="ml-3 underline">重试</button>
-        </div>
-      )}
-
-      {spinQuestions && (
-        <div className="space-y-4">
-          {[
-            { title: 'Situation（现状）', questions: spinQuestions.situation_questions, color: 'blue', icon: '📋' },
-            { title: 'Problem（问题）', questions: spinQuestions.problem_questions, color: 'orange', icon: '❓' },
-            { title: 'Implication（暗示）', questions: spinQuestions.implication_questions, color: 'red', icon: '⚠️' },
-            { title: 'Need-Payoff（价值）', questions: spinQuestions.need_payoff_questions, color: 'green', icon: '💰' }
-          ].map(category => (
-            <div key={category.title} className="bg-white rounded-lg border border-gray-200 overflow-hidden">
-              <div className={`px-4 py-3 bg-${category.color}-50 border-b border-${category.color}-100`}>
-                <h4 className="font-semibold text-gray-900 flex items-center gap-2">
-                  <span>{category.icon}</span>
-                  {category.title}
-                </h4>
-              </div>
-              <div className="p-4 space-y-2">
-                {category.questions.map((q, i) => (
-                  <div key={i} className="flex items-start gap-3 p-2 rounded hover:bg-gray-50">
-                    <span className={`w-6 h-6 rounded-full bg-${category.color}-100 text-${category.color}-600 text-xs flex items-center justify-center flex-shrink-0`}>
-                      {i + 1}
-                    </span>
-                    <span className="text-gray-700">{q}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
-
-          <div className="bg-gray-50 p-4 rounded-lg">
-            <h5 className="font-medium text-gray-900 mb-2">使用的知识库内容</h5>
-            <ul className="space-y-1">
-              {spinQuestions.context_used.map((ctx, i) => (
-                <li key={i} className="text-sm text-gray-600 flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary"></span>
-                  {ctx}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-
   return (
     <div className="min-h-screen bg-gray-50">
       {/* Header */}
@@ -486,7 +341,6 @@ const KnowledgeBasePage = () => {
         <div className="bg-white rounded-xl shadow-sm p-6">
           {activeTab === 'search' && renderSearchTab()}
           {activeTab === 'documents' && renderDocumentsTab()}
-          {activeTab === 'spin' && renderSpinTab()}
         </div>
       </main>
     </div>

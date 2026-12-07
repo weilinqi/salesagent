@@ -60,7 +60,7 @@ async def identify_roles(organization, product, needs, target):
 def make_plans(roles):
     customer, seller, product = (roles.get(k, '') for k in ('customer', 'seller', 'product'))
     context = ' '.join(roles.get(k, '') for k in ('target', 'need'))[:160]
-    subjects = [s for s in ('数学', '英语', '语文', '物理', '化学', '生物') if s in product]
+    subjects = [s for s in ('数学', '英语', '语文', '物理', '化学', '生物') if s in product or s in roles.get('subject', '')]
     scope = ' '.join(subjects) or product
     plans = []
     if customer:
@@ -74,6 +74,9 @@ def make_plans(roles):
     if subjects:
         grades = ' '.join(dict.fromkeys(re.findall(r'高[一二三]|初[一二三]|[一二三四五六]年级', context)))
         plans.append(('通用课程参考', f'{grades} {scope} 课程标准 教学大纲 教育部门', scope, subjects))
+    if not plans and (roles.get('subject') or roles.get('target')) and 'subject' in roles:
+        scope = roles.get('subject') or roles['target']
+        plans.append(('通用课程参考', f'{context} 课程标准 教学安排 教育部门', scope, []))
     return plans
 
 

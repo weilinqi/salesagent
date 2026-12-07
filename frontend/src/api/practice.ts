@@ -54,6 +54,7 @@ export interface InvestigationContext {
 }
 
 export interface PracticeSessionContext {
+  preparedTopics?: PreparedTopic[]
   customerContext?: CustomerContext
   investigationResult?: InvestigationContext
   userContext?: Record<string, unknown>
@@ -167,7 +168,19 @@ export interface PracticeTopic {
   why: string
   answered: boolean
 }
+export type PreparedTopic = Omit<PracticeTopic, 'id' | 'answered'>
+
 const api = {
+  async prepareTopics(
+    profile: NonNullable<CustomerContext['preparation']>,
+    background: CustomerContext['preparation_background'],
+    trainingMode: NonNullable<CustomerContext['training_mode']>,
+    signal: AbortSignal,
+  ): Promise<PreparedTopic[]> {
+    const { data } = await axios.post(`${API_BASE}/practice/preparation/topics`, { profile, background: background || {}, training_mode: trainingMode }, { signal, timeout: 35000 })
+    return data.topics
+  },
+
   /**
    * 获取场景列表
    */
@@ -197,25 +210,17 @@ const api = {
     roleConfig: RoleConfig,
     customerContext?: CustomerContext,
     investigationResult?: InvestigationContext,
-    userContext?: Record<string, unknown>
+    userContext?: Record<string, unknown>,
+    preparedTopics?: PreparedTopic[]
   ): Promise<SessionCreateResponse> {
     const response = await axios.post(`${API_BASE}/practice/sessions`, {
       scenario_id: scenarioId,
       role_config: roleConfig,
       customer_context: customerContext,
+      prepared_topics: preparedTopics,
       investigation_result: investigationResult,
       user_context: userContext,
     })
-    return response.data
-  },
-
-  async saveSessionPreparationPdf(
-    sessionId: string,
-    profile: import('../components/business/practice/CustomerPreparation').PreparationProfile,
-    background: import('../components/business/practice/CustomerPreparation').Background,
-    trainingMode: 'full' | 'rejection' | 'price_objection' | 'follow_up' = 'full',
-  ): Promise<{ status: string; filename: string }> {
-    const response = await axios.post(`${API_BASE}/practice/sessions/${sessionId}/preparation/material`, { profile, background, training_mode: trainingMode })
     return response.data
   },
 
@@ -234,6 +239,14 @@ const api = {
    */
   async endSession(sessionId: string, result?: string): Promise<void> {
     await axios.post(`${API_BASE}/practice/sessions/${sessionId}/end`, result ? { result } : {})
+  },
+
+  /**
+   * 读取该会话已累计的练习秒数（重新进入时续上计时）
+   */
+  async getTimer(sessionId: string): Promise<number> {
+    const response = await axios.get(`${API_BASE}/practice/sessions/${sessionId}/timer`)
+    return Number(response.data?.seconds || 0)
   },
 
   /**

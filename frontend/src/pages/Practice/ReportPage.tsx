@@ -10,7 +10,7 @@
  * Story: 1.2 语音对话与实时交互
  */
 import { useEffect, useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../api/practice'
 
 interface KnowledgeRef {
@@ -52,13 +52,18 @@ interface ReportData {
 }
 
 export default function ReportPage() {
-  const { session_id } = useParams()
+  const params = useParams()
+  const [search] = useSearchParams()
+  const session_id = params.session_id || search.get('sessionId')
   const navigate = useNavigate()
   const [report, setReport] = useState<ReportData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    let active = true
+    setLoading(true)
+    setError(null)
     async function loadReport() {
       if (!session_id) {
         setError('会话ID不存在')
@@ -68,15 +73,16 @@ export default function ReportPage() {
 
       try {
         const data = await api.getSessionSummary(session_id)
-        setReport(data)
+        if (active) setReport(data)
       } catch (err) {
         console.error('Failed to load report:', err)
-        setError('报告加载失败')
+        if (active) setError('报告加载失败')
       } finally {
-        setLoading(false)
+        if (active) setLoading(false)
       }
     }
     loadReport()
+    return () => { active = false }
   }, [session_id])
 
   const handleBackToPractice = () => {
@@ -129,7 +135,7 @@ export default function ReportPage() {
       <div className="max-w-3xl mx-auto px-4">
         {/* 标题 */}
         <div className="text-center mb-8">
-          <h1 className="text-3xl font-bold text-gray-800 mb-2">对练评价报告</h1>
+          <h1 className="text-3xl font-bold text-gray-800 mb-2">对练复盘</h1>
           <p className="text-gray-600">基于SPIN方法论的专业反馈</p>
         </div>
 
@@ -140,7 +146,7 @@ export default function ReportPage() {
               <div className="w-32 h-32 rounded-full bg-gradient-to-br from-primary to-primary/70 flex items-center justify-center">
                 <div className="text-center">
                   <div className="text-4xl font-bold text-white">{report.overall_score}</div>
-                  <div className="text-sm text-white/80">综合评分</div>
+                  <div className="text-sm text-white/80">综合评分 / 40</div>
                 </div>
               </div>
             </div>

@@ -1,5 +1,6 @@
 """Targeted public search and bounded, source-linked sales preparation PDFs."""
 import asyncio
+import json
 import io
 import re
 from datetime import datetime, timezone
@@ -35,7 +36,7 @@ class MaterialBackground(BaseModel):
     notice: str = Field(default='', max_length=1000)
     checked_at: str = Field(default='', max_length=100)
     gaps: list[str] = Field(default_factory=list, max_length=10)
-    search_key: str = Field(default='', max_length=5000)
+    search_key: str = Field(default='', max_length=18000)
     basic_background: str = Field(default='', max_length=1200)
     price_comparison: dict = Field(default_factory=dict)
 
@@ -46,6 +47,22 @@ class MaterialRequest(BaseModel):
 
 def search_key(organization, product, needs, target):
     return '\n'.join(x.strip() for x in (organization, product, needs, target))
+
+
+def public_search_key(organization, product, subject, grade, mode, brand_a, brand_b, brand_c, aspect):
+    return "public:" + json.dumps([value.strip() for value in
+        (organization, product, subject, grade, mode, brand_a, brand_b, brand_c, aspect)], ensure_ascii=False)
+
+
+def background_matches(body: MaterialRequest):
+    p, background = body.profile, body.background
+    if background.search_key.startswith("public:"):
+        return background.search_key == public_search_key(
+            p.organization, p.product, p.subject, p.grade, body.training_mode,
+            p.price_brand_a, p.price_brand_b, p.price_brand_c, p.price_comparison_aspect)
+    if not background.search_key:
+        return background == MaterialBackground()
+    return background.search_key == search_key(p.organization, p.product, p.needs, p.target)
 
 
 PRICE_PATTERN = re.compile(r'(?:¥|￥)\s*\d+(?:\.\d+)?(?:\s*元)?|\d+(?:\.\d+)?\s*(?:万元|元\s*/\s*(?:课时|小时|年|学期|期|月)|元|万)')
@@ -142,7 +159,7 @@ def queries(organization, product, needs, target):
     return plans
 
 async def research(organization='', product='', needs='', target='', training_mode='full',
-                   price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect=''):
+                   price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect='', *, admissions=False):
     price_aspect = price_comparison_aspect or '价格'
     if training_mode == 'price_objection':
         roles = {
@@ -152,6 +169,7 @@ async def research(organization='', product='', needs='', target='', training_mo
             'need': needs,
             'target': target,
         }
+        grade = ' '.join(re.findall(r'初[一二三]|高[一二三]|[一二三四五六七八九]年级|小学|初中|高中', target + ' ' + product)[:1])
         price_plans = []
         brands = (
             ('A品牌价格资料', price_brand_a),
@@ -160,7 +178,7 @@ async def research(organization='', product='', needs='', target='', training_mo
         )
         if organization:
             for alias in entity_aliases(organization)[:3]:
-                price_plans.append(('机构背景', f'"{alias}" 官网 学校简介 办学 高考 教学', organization, []))
+                price_plans.append(('机构背景', f'"{alias}" 官网 学校简介 办学 教学', organization, []))
             price_plans.append(('机构背景', f'{organization} 公众号 学校新闻 校园 动态', organization, []))
         for label, brand in brands:
             if brand:
@@ -168,15 +186,18 @@ async def research(organization='', product='', needs='', target='', training_mo
                 price_plans.append((label, f'{brand} {product[:100]} {price_aspect[:100]} 公众号 收费标准 课时费', brand, []))
                 subject = next((item for item in ('数学', '英语', '语文', '物理', '化学', '生物') if item in product), '')
                 if subject:
-                    price_plans.append((label, f'{brand} 高考{subject} 一对一 收费 课时费 价格', brand, []))
+                    price_plans.append((label, f'{brand} {grade} {subject} {product[:100]} 收费 课时费 价格', brand, []))
         if product:
             price_plans.append(('市场参考价', f'"{product[:100]}" {price_aspect[:100]} 市场 价格 区间 平台 公众号', product, []))
-            price_plans.append(('市场参考价', f'{product[:100]} 高考 一对一 收费标准 课时费 参考价', product, []))
+            price_plans.append(('市场参考价', f'{product[:100]} {grade} 收费标准 课时费 参考价', product, []))
         plan_priority = {'机构背景': -1, 'A品牌价格资料': 0, 'B品牌价格资料': 1, '市场参考价': 2, 'C品牌价格资料': 3}
         price_plans.sort(key=lambda plan: plan_priority.get(plan[0], 9))
         plans = price_plans
     else:
-        roles = await identify_roles(organization, product, needs, target)
+        if admissions:
+            roles = dict(customer=organization, seller='', product=product, need=needs, target=target, subject=needs)
+        else:
+            roles = await identify_roles(organization, product, needs, target)
         plans = make_plans(roles)
     async def search(plan):
         try:
@@ -258,7 +279,8 @@ async def research(organization='', product='', needs='', target='', training_mo
         roles=roles, insights=insights, digest_version=1, sources=sources[:12], gaps=list(dict.fromkeys(gaps))[:10],
         basic_background=('公开资料尚未提供可核验的机构背景时，当前已知情景信息为：' +
             '；'.join(f'{label}：{value.strip()}' for label, value in (
-                ('机构/公司', organization), ('产品或服务', product), ('对象身份', target), ('需求与场景', needs))
+                ('学校／校区' if admissions else '机构/公司', organization), ('拟推荐课程' if admissions else '产品或服务', product),
+                ('年级' if admissions else '对象身份', target), ('学科' if admissions else '需求与场景', needs))
                 if value and value.strip()) +
             '。以上仅为使用者填写内容，不代表已核实的机构事实。'),
         checked_at=datetime.now(timezone.utc).isoformat(), search_key=search_key(organization,product,needs,target),
@@ -279,18 +301,17 @@ def render_material(body: MaterialRequest):
     doc = SimpleDocTemplate(out, pagesize=A4, rightMargin=42, leftMargin=42, topMargin=42, bottomMargin=42, title='销售准备资料')
     story = [Paragraph('销售准备资料', heading)]
     def para(text): return Paragraph(escape(str(text)).replace('\n','<br/>'), style)
-    story.append(para('查询时间：' + body.background.checked_at))
+    if body.background.checked_at:
+        story.append(para('公开资料查询时间：' + body.background.checked_at))
     story.append(Paragraph('一、用户确认的信息', heading))
     profile_values = body.profile.model_dump()
     display_labels = dict(LABELS)
-    display_keys = list(profile_values)
-    if body.training_mode == 'price_objection':
-        display_labels.update({
-            'target': '客户身份／职务',
-            'organization': '客户所属机构／关联人物',
-            'product': '比较的产品或班型',
-        })
-        display_keys = ['target', 'organization', 'industry', 'product', 'goal']
+    display_labels.update(target='沟通对象身份', organization='就读学校／校区', needs='学习情况与需求',
+                          preferences='家长或学生顾虑', goal='本次沟通目标')
+    display_keys = ['customer_name', 'target', 'student_name', 'grade', 'organization', 'subject', 'needs',
+                    'enrolled_course', 'current_progress', 'enrollment_intent', 'preferences', 'history_summary',
+                    'last_contact', 'next_step', 'product', 'goal', 'extras']
+    display_keys = [key for key in display_keys if profile_values[key]]
     for key in display_keys:
         story.append(para(display_labels[key] + '：' + (profile_values[key] or '未填写')))
     if body.training_mode == 'price_objection':
@@ -353,7 +374,8 @@ def render_material(body: MaterialRequest):
             story.append(Spacer(1, 8))
     else:
         rows = ([body.background.overview] if body.background.overview else []) + body.background.sources
-        if not rows: story.append(para('暂无匹配资料。以下文件仅包含用户提供的信息，不代表检索已成功。'))
+        if not rows:
+            story.append(para('本次检索暂无可引用的公开资料。' if body.background.search_key else '本次仅使用已填写的资料，尚未检索公开来源。'))
         for i, row in enumerate(rows, 1):
             story.append(para(f'{i}. {row.topic or "背景概况"}｜{row.title}'))
             story.append(para(row.summary))

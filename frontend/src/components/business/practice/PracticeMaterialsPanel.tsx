@@ -77,8 +77,8 @@ function upsertItem(items: MaterialHistoryItem[], item: MaterialHistoryItem) {
 }
 
 function profileQuery(profile: PreparationProfile) {
-  return [profile.organization, profile.product, profile.target, profile.needs]
-    .map(value => value.trim())
+  return [profile.organization, profile.product, profile.grade, profile.subject]
+    .map(value => value?.trim())
     .filter(Boolean)
     .join(' ')
 }
@@ -249,7 +249,7 @@ export default function PracticeMaterialsPanel({
   useEffect(() => {
     if (!expanded || !currentItem || currentItem.kind === 'conversation' || currentItem.loaded) return
     if (currentItem.kind === 'preparation' && ['idle', 'loading', 'ready'].includes(preparationPdfStatus)) return
-    const query = currentItem.query || (currentItem.profile ? profileQuery(currentItem.profile) : '')
+    const query = currentItem.kind === 'preparation' && currentItem.profile ? profileQuery(currentItem.profile) : currentItem.query
     if (!query) {
       setHistory(previous => upsertItem(previous, { ...currentItem, loaded: true, notFound: true }))
       return

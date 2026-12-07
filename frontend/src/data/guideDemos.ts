@@ -92,6 +92,19 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
   ],
   practice: [
     {
+      id: 'prepare-spin',
+      title: '把 SPIN 问题带进对话',
+      useCase: '在完整销售对练中，按客户情况准备本次要问的问题。',
+      steps: ['填写产品、对象和练习目标', '点击“生成 SPIN 提问清单”', '进入对练，在侧栏勾选已问问题'],
+      result: '对练沿用准备时看到的清单。',
+      kind: 'report',
+      sample: {
+        windowTitle: '销售对练 · 对练准备',
+        sectionLabel: 'SPIN 提问清单',
+        result: 'S 现状、P 问题、I 影响、N 价值四类问题已就绪。',
+      },
+    },
+    {
       id: 'select-training-module',
       title: '选择训练模块',
       useCase: '先按本次沟通目标选择对应的训练入口，例如从头练习完整销售流程。',
@@ -101,14 +114,13 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       visual: {
         frames: [
           { src: '/guide/practice-module-select.png', cursor: { left: '12%', top: '42%', click: true } },
-          { src: '/guide/practice-introduction.png', cursor: { left: '6%', top: '91%' } },
         ],
       },
       sample: {
         windowTitle: '对练 · 选择训练模块',
         sectionLabel: '完整销售对练',
         fields: [
-          { label: '客户姓名', value: '孙经理' },
+          { label: '沟通联系人', value: '王晨爸爸' },
           { label: '当前进度', value: '已了解课程，犹豫价格' },
           { label: '本次目标', value: '推进试听并确认下一步' },
         ],
@@ -118,17 +130,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
     {
       id: 'prepare-practice',
       title: '整理客户情景并补全必填信息',
-      useCase: '用一段初步介绍让系统理解推销对象、背景和本次要达成的目标。',
+      useCase: '准备与家长或学生沟通时，直接使用招生跟进记录或补充外部资料。',
       prerequisite: '已在训练模块卡中点击“开始准备”。',
-      steps: ['填写“初步介绍”，再点击“整理信息”', '核对系统整理后的对象信息，补齐标有“必填”的字段'],
+      steps: ['选择内部客户表、外部填写或历史填写', '核对沟通对象、已报课程和报名意向，补齐拟推荐课程与本次沟通目标'],
       result: '系统获得完整的客户身份、需求和练习目标，可继续生成销售资料。',
       kind: 'form',
-      visual: {
-        frames: [
-          { src: '/guide/practice-introduction.png', cursor: { left: '6%', top: '91%', click: true } },
-          { src: '/guide/practice-required-fields.png', cursor: { left: '50%', top: '55%' } },
-        ],
-      },
       sample: {
         windowTitle: '对练 · 情景准备',
         sectionLabel: '完整销售对练',
@@ -145,18 +151,9 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       title: '查看销售资料、参考话术后开始对练',
       useCase: '在进入对练前，先查看系统生成的销售资料，再决定是否采用推荐的沟通切入点。',
       prerequisite: '客户情景和必填信息已整理完成。',
-      steps: ['点击“展示资料”，展开本次情景的背景和销售资料', '点击“展示 PDF”，查看资料预览；如需留存，再点击“下载 PDF”', '阅读“这个场景，可以怎么聊”气泡：它提供可参考的提问角度，不会自动替你发送', '确认准备完成后，点击“直接进入对练”'],
+      steps: ['按需检索外部公开资料，预览或下载准备资料 PDF', '生成 SPIN 提问清单，或直接进入对练', '从对话内的资料面板打开本次准备 PDF'],
       result: '进入实时对练，AI 客户会以已填写的情景和资料为背景开始回应。',
       kind: 'bubble',
-      visual: {
-        frames: [
-          { src: '/guide/practice-show-materials.png', cursor: { left: '50%', top: '50%', click: true } },
-          { destination: 'materials-found', cursor: { left: '50%', top: '82%', click: true } },
-          { src: '/guide/practice-pdf-preview.png', cursor: { left: '50%', top: '26%' } },
-          { src: '/guide/practice-talking-points.png', cursor: { left: '50%', top: '85%', click: true }, crop: 'bottom' },
-          { src: '/guide/practice-chat-page.png', cursor: { left: '50%', top: '82%' } },
-        ],
-      },
       sample: {
         windowTitle: '对练 · 销售资料与话术',
         sectionLabel: '进入对练前',
@@ -194,7 +191,7 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       id: 'end-practice',
       title: '结束对练并查看报告',
       useCase: '家长已经明确报名、拒绝或仍在犹豫，可以结束本轮训练。',
-      steps: ['点击“生成阶段总结”', '查看本阶段得分和“做得好 / 需改进 / 建议”，再按需要继续对练或查看完整报告'],
+      steps: ['点击“结束对练并查看复盘”', '查看四项评分、反馈和下次练习重点'],
       result: '生成总分、能力分项和改进建议。',
       kind: 'report',
       visual: {
@@ -297,45 +294,6 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
           action: '开始回访练习',
         },
         result: '对练准备页已打开，客户资料和沟通进度已自动填入。',
-      },
-    },
-  ],
-  spin: [
-    {
-      id: 'research-customer',
-      title: '调查客户背景',
-      useCase: '进入 SPIN 准备时，先确认客户所在机构和当前业务背景。',
-      steps: ['填写客户和组织信息', '点击“调查背景”', '检查来源和摘要'],
-      result: '获得可引用的客户背景和业务线索。',
-      kind: 'form',
-      sample: {
-        windowTitle: 'SPIN准备 · 客户调查',
-        sectionLabel: '背景调查',
-        fields: [
-          { label: '客户', value: '孙经理' },
-          { label: '机构', value: '华东区某教育机构' },
-          { label: '关注问题', value: '续费率和班型升级' },
-        ],
-        result: '已找到 3 条背景线索，其中 2 条可查看来源。',
-      },
-    },
-    {
-      id: 'generate-spin',
-      title: '生成针对性 SPIN 问题',
-      useCase: '把调查结果转成能在下一次沟通中使用的问题清单。',
-      steps: ['确认客户痛点', '点击“生成SPIN问题”', '查看问题所属阶段'],
-      result: '生成情境、难点、暗示和需求效益问题。',
-      kind: 'report',
-      sample: {
-        windowTitle: 'SPIN准备 · 问题生成',
-        sectionLabel: 'SPIN问题清单',
-        metrics: [
-          { label: '情境问题', value: '3' },
-          { label: '难点问题', value: '4' },
-          { label: '暗示问题', value: '3' },
-          { label: '需求效益问题', value: '2' },
-        ],
-        result: '已生成问题，可带着问题进入对练。',
       },
     },
   ],

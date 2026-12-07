@@ -206,7 +206,8 @@ const ChatContainer = ({
         onVoiceEnd={onVoiceEnd}
         onAudioChunk={onAudioChunk}
         onStopPlayback={onStopPlayback}
-        isDisabled={isDisabled}
+        isDisabled={isDisabled || !isConnected}
+        disabledHint={isDisabled ? '对练已结束' : '正在等待对练连接…'}
         isSending={isSending}
         isPlayingAudio={isPlayingAudio}
       />

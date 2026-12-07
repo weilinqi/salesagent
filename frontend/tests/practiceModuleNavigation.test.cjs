@@ -13,9 +13,9 @@ function text(node) {
   return Array.isArray(node) ? node.map(text).join('') : text(node.props?.children)
 }
 const entry = rowId => ({ customerContext: { training_mode: 'follow_up' }, userContext: { follow_up_source: { tableId: 'table', rowId } } })
-const draft = rowId => ({ profile: { customer_name: rowId, identity: '采购经理', product: '设备', history_summary: '', current_progress: '', expectation: '预约演示' }, scripts: ['先确认需求'] })
+const draft = rowId => ({ table_name: '招生跟进', profile: { customer_name: rowId, target: '学生家长', product: '数学测评', needs: '', goal: '预约测评' } })
 
-function setup(organize = async ({ row_id }) => draft(row_id)) {
+function setup(getPracticeProfile = async (_, rowId) => draft(rowId)) {
   storage()
   let location = { key: 'customer-a', state: entry('customer-a') }
   const starts = [], routes = []
@@ -28,11 +28,9 @@ function setup(organize = async ({ row_id }) => draft(row_id)) {
   const h = harness({
     'react-router-dom': { useLocation: () => location, useNavigate: () => (path, options) => { routes.push(path); location = { key: `route-${routes.length}`, state: options?.state || null } } },
     '../../stores/practiceStore': { usePracticeStore: () => store },
-    // Explicit module selection must also ignore stale fallback context.
-    '../../stores/spinStore': { useSpinStore: () => ({ customerContext: { training_mode: 'follow_up' } }) },
     '../../contexts/AuthContext': { useAuth: () => ({ user: { id: 'user', username: 'salesperson' } }) },
-    '../../api/followUps': { organizeFollowUp: organize },
-    '../../components/business/practice/CustomerPreparation': { __esModule: true, default: 'CustomerPreparation' },
+    '../../api/customerTables': { __esModule: true, default: { getPracticeProfile } },
+    '../../components/business/practice/CustomerPreparation': { __esModule: true, default: 'CustomerPreparation', restoreProfile: p => p },
     '../../components/business/practice/VoiceSelector': { __esModule: true, default: 'VoiceSelector', VOICE_OPTIONS: [] },
   })
   const page = h.load('pages/Practice/PracticePage').default
@@ -55,7 +53,7 @@ test('returning from customer follow-up stays on all four modules and clears cus
   cards.find(node => text(node).startsWith('完整销售对练')).props.onClick()
   tree = await app.render()
   assert.ok(!nodes(tree).some(node => node.type === 'button' && text(node) === '回访纪要 PDF'))
-  await nodes(tree).find(node => node.type === 'CustomerPreparation').props.onStart({ product: '设备', target: '采购经理', goal: '预约演示' })
+  await nodes(tree).find(node => node.type === 'CustomerPreparation').props.onStart({ product: '数学测评', target: '学生家长', needs: '', goal: '预约测评' })
   assert.equal(app.starts[0].customerContext.training_mode, 'full')
   assert.equal(app.starts[0].userContext.follow_up_source, undefined)
 })
