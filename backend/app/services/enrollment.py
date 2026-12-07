@@ -1,12 +1,13 @@
 """Map a reviewed CRM row to an editable admissions practice profile."""
 import re
 
+from app.services.sales_participants import CUSTOMER_NAME_HEADERS, is_salesperson_column, customer_name_from_columns
 from app.services.preparation import PreparationProfile
 
 
 # An enrolled course, an intention and the course being offered are separate facts.
 HEADERS = {
-    "customer_name": ("家长联系人", "家长姓名", "家长信息", "学生家长", "家长", "客户姓名", "联系人姓名", "联系人", "客户名", "客户", "姓名"),
+    "customer_name": (*CUSTOMER_NAME_HEADERS, "客户"),
     "student_name": ("学生姓名", "学员姓名", "学生", "学员"),
     "target": ("沟通对象", "服务对象", "客户身份", "身份", "职务", "角色", "与学生关系"),
     "grade": ("年级", "所在年级", "就读年级", "学段"),
@@ -35,7 +36,7 @@ def enrollment_profile(columns, cells, uncertain=()):
         value = str(cells.get(key) or "").strip()
         labels = [str(column.get(k) or "").strip() for k in ("label", "source_header")]
         label = labels[0] or labels[1] or key
-        if not value or re.search("电话|手机|微信|邮箱|住址|员工|销售员|跟进人|负责人姓名", label):
+        if not value or is_salesperson_column(column) or re.search("电话|手机|微信|邮箱|住址|员工|销售员|跟进人|负责人姓名", label):
             continue
         field = next((FIELD_BY_HEADER[name] for name in labels if name in FIELD_BY_HEADER), None)
         if not field and any(re.search("沟通记录|跟进记录", name) for name in labels):
@@ -54,6 +55,9 @@ def enrollment_profile(columns, cells, uncertain=()):
         else:
             extras.append(f"{label}：{value}")
     profile = {field: "；".join(items)[:1000] for field, items in values.items()}
+    if len(values.get("customer_name", [])) > 1:
+        reviewed = [column for column in columns if column["key"] not in pending]
+        profile["customer_name"] = customer_name_from_columns(reviewed, cells) or values["customer_name"][0]
     if not profile.get("customer_name") and profile.get("student_name"):
         profile["customer_name"] = profile["student_name"]
         contact_role = "学生"

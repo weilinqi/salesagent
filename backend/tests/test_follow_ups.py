@@ -12,6 +12,33 @@ from app.models.customer_table import CustomerTable
 
 
 class FollowUpMappingTests(unittest.IsolatedAsyncioTestCase):
+    def test_customer_name_header_wins_over_seller_and_generic_name(self):
+        columns = [{"key":"staff", "label":"姓名", "source_header":"接待人"},
+                   {"key":"user", "label":"使用者"}, {"key":"customer", "label":"客户名称"},
+                   {"key":"role", "label":"客户身份"}]
+        profile = _fallback(columns, {"staff":"小陈", "user":"小王", "customer":"王总", "role":"采购经理"}, "")
+        self.assertEqual(profile.customer_name, '王总')
+        self.assertEqual(profile.identity, '采购经理')
+        self.assertEqual(_fallback(columns, {"staff":"小陈", "user":"小王"}, "").customer_name, '')
+        self.assertEqual(_fallback([], {}, '接待人：小陈；客户名称：张女士；客户身份：家长').customer_name, '张女士')
+
+    async def test_ai_cannot_use_receptionist_as_customer_when_name_missing(self):
+        columns = [{"key":"seller", "label":"接待人"}, {"key":"notes", "label":"客户需求"}]
+        table = SimpleNamespace(id='table', user_id='user', columns=columns)
+        row = SimpleNamespace(id='row', table_id='table', cells={'seller':'小陈', 'notes':'请联系接待人小陈安排演示'}, uncertain=[])
+        class Query:
+            def __init__(self, value): self.value = value
+            def filter(self, *args): return self
+            def first(self): return self.value
+        class Db:
+            def query(self, model): return Query(table if model is CustomerTable else row)
+        ai = SimpleNamespace(api_key='key', chat=AsyncMock(return_value='{"customer_name":"小陈","identity":"接待人"}'))
+        with patch('app.api.v1.follow_ups.get_minimax_service', return_value=ai):
+            result = await organize_follow_up(OrganizeRequest(table_id='table', row_id='row'), current_user=SimpleNamespace(id='user'), db=Db())
+        self.assertEqual(result.profile.customer_name, '')
+        self.assertEqual(result.profile.identity, '')
+        self.assertIn('【销售方】接待人', result.source_text)
+
     async def test_ai_can_summarize_education_row_without_losing_all_messages(self):
         columns = [{"key": str(i), "label": label} for i, label in enumerate([
             "家长信息", "年级", "薄弱学科", "首次TMK沟通记录", "第二次TMK沟通记录", "第三次TMK沟通记录"

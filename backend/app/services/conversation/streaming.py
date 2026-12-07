@@ -420,7 +420,7 @@ async def parallel_context_assembly(
 
     # 把 knowledge_refs 注入到 system message
     if knowledge_refs and msgs and msgs[0].get("role") == "system":
-        ref_text = "\n\n【知识库参考】\n" + "\n".join(
+        ref_text = "\n\n【知识库参考：只用于理解销售员的说法，你始终扮演客户，不照读销售话术或建议气泡】\n" + "\n".join(
             f"- [{r.get('source', '?')}] {r.get('excerpt', '')[:120]}"
             for r in knowledge_refs[:3]
         )

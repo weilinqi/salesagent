@@ -82,7 +82,10 @@ function saveProfileHistory(userId: string | undefined, profile: PreparationProf
 const PracticePage = () => {
   const navigate = useNavigate()
   const location = useLocation()
-  const previous = location.state as PracticeSessionContext | null
+  const routeState = location.state as (PracticeSessionContext & { showModuleSelection?: boolean }) | null
+  const showModuleSelection = routeState?.showModuleSelection === true
+  const previous = showModuleSelection ? null : routeState
+  const autoSelectedEntry = useRef<string | null>(null)
   const initialProfile: Partial<PreparationProfile> = {
     ...(previous?.customerContext?.preparation || {}),
     scale: previous?.customerContext?.scale || previous?.customerContext?.preparation?.scale || '',
@@ -145,16 +148,27 @@ const PracticePage = () => {
     setStartError(null)
   }
 
-  const openedFollowUp = useRef(false)
+  const [isOpeningFollowUpArchive, setIsOpeningFollowUpArchive] = useState(false)
+  const [followUpBackground, setFollowUpBackground] = useState<Background | null>(null)
+  const [followUpArchiveUrl, setFollowUpArchiveUrl] = useState('')
+  const archiveRequest = useRef<AbortController | null>(null)
+  const archiveScripts = useRef<{ key: string; scripts: string[] } | null>(null)
+  useEffect(() => () => archiveRequest.current?.abort(), [])
+  useEffect(() => () => { if (followUpArchiveUrl) URL.revokeObjectURL(followUpArchiveUrl) }, [followUpArchiveUrl])
   useEffect(() => {
-    if (isFollowUp && !openedFollowUp.current && currentStep === 'select' && scenarios.length > 0) {
-      openedFollowUp.current = true
+    if (!showModuleSelection && isFollowUp && currentStep === 'select' && scenarios.length > 0 && autoSelectedEntry.current !== location.key) {
+      autoSelectedEntry.current = location.key
       chooseModule('follow_up')
     }
-  }, [isFollowUp, currentStep, scenarios.length])
+  }, [isFollowUp, currentStep, scenarios.length, location.key, showModuleSelection])
 
   function changeDraft(profile: Partial<PreparationProfile>, origin: typeof draftOrigin, row?: CustomerRowRef) {
     loadRequest.current?.abort()
+    archiveRequest.current?.abort()
+    setIsOpeningFollowUpArchive(false)
+    setFollowUpArchiveUrl('')
+    setFollowUpBackground(null)
+    archiveScripts.current = null
     setLoadingRow(false)
     setDraft(profile)
     setCustomerRow(row)
@@ -187,20 +201,6 @@ const PracticePage = () => {
     }
     return () => loadRequest.current?.abort()
   }, [entryRow?.tableId, entryRow?.rowId])
-
-  async function downloadArchive(row: CustomerRowRef) {
-    try {
-      const pdf = await customerTableApi.getFollowUpArchivePdf(row.tableId, row.rowId)
-      const url = URL.createObjectURL(pdf)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = '客户回访档案.pdf'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch {
-      setStartError('未能读取这位客户的回访档案。')
-    }
-  }
 
   const handleRoleConfigChange = (config: RoleConfig) => {
     setRoleConfig(config)
@@ -238,6 +238,46 @@ const PracticePage = () => {
     } catch (error) {
       setStartError(error instanceof Error ? error.message : '启动对练失败')
     } finally { setIsStarting(false) }
+  }
+
+  const openFollowUpArchive = async () => {
+    if (!customerRow || loadingRow) return
+    archiveRequest.current?.abort()
+    const controller = new AbortController()
+    archiveRequest.current = controller
+    setIsOpeningFollowUpArchive(true)
+    setStartError(null)
+    try {
+      // Request through axios so the current login token is included. Directly
+      // opening the API URL in a new browser tab drops the Authorization header.
+      const profile = { ...draft, goal: draft.follow_up_expectation || draft.goal }
+      const saved = archiveScripts.current
+      const blob = await customerTableApi.getFollowUpArchivePdf(customerRow.tableId, customerRow.rowId, controller.signal, {
+        profile, background: followUpBackground || undefined, bubbles: saved?.key === JSON.stringify(profile) ? saved.scripts : [],
+      })
+      if (controller.signal.aborted) return
+      const nextUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      setFollowUpArchiveUrl(nextUrl)
+    } catch (error) {
+      if (!controller.signal.aborted) setStartError(error instanceof Error ? `回访纪要暂时无法打开：${error.message}` : '回访纪要暂时无法打开，请稍后重试。')
+    } finally {
+      if (!controller.signal.aborted) setIsOpeningFollowUpArchive(false)
+    }
+  }
+
+  const closeFollowUpArchive = () => {
+    setFollowUpArchiveUrl('')
+  }
+
+  const handleReset = () => {
+    autoSelectedEntry.current = location.key
+    resetSession()
+    setCurrentStep('select')
+    changeDraft({}, 'manual')
+    setPickerOpen(false)
+    setShowVoiceSelector(false)
+    setTrainingMode('full')
+    navigate('/practice', { replace: true, state: { showModuleSelection: true } })
   }
 
   return (
@@ -306,14 +346,34 @@ const PracticePage = () => {
         {currentStep === 'configure' && (
           <div className="bg-white rounded-xl shadow-sm p-6">
             <div className="mb-6">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                 <div>
                   <h2 className="text-lg font-semibold text-gray-900">准备针对性对练</h2>
                   <p className="text-sm text-gray-500 mt-1">
                     当前模块: <span className="font-medium text-primary">{moduleTitle}</span>
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {trainingMode === 'follow_up' && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/customers')}
+                      className="rounded-lg bg-cyan-500 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-cyan-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700"
+                    >
+                      客户列表
+                    </button>
+                  )}
+                  {trainingMode === 'follow_up' && customerRow && !loadingRow && (
+                    <button
+                      type="button"
+                      onClick={() => void openFollowUpArchive()}
+                      disabled={isOpeningFollowUpArchive}
+                      className="whitespace-nowrap rounded-lg bg-indigo-600 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
+                      title="已回访会显示完整纪要；尚未回访会显示回访建议"
+                    >
+                      {isOpeningFollowUpArchive ? '正在生成 PDF…' : '回访纪要 PDF'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowVoiceSelector(true)}
@@ -321,11 +381,7 @@ const PracticePage = () => {
                   >
                     AI 声线选择：{VOICE_OPTIONS.find(item => item.id === (selectedRoleConfig?.voice || 'male-qn-qingse'))?.name || '默认男声'}
                   </button>
-                  <button disabled={isStarting || loadingRow}
-                    onClick={() => {
-                      resetSession()
-                      setCurrentStep('select')
-                    }}
+                  <button type="button" disabled={isStarting} onClick={handleReset}
                     className="text-sm text-gray-500 hover:text-gray-700"
                   >
                     返回选择模块
@@ -340,7 +396,6 @@ const PracticePage = () => {
                   <button type="button" disabled={isStarting} onClick={() => setShowProfileHistory(value => !value)} aria-expanded={showProfileHistory} aria-controls="practice-profile-history" className="rounded-lg border px-3 py-2 text-sm">历史填写</button>
                 </div>
                 <p className="mt-2 text-xs text-gray-600">{draftOrigin === 'history' ? '当前使用历史填写快照' : draftOrigin === 'table' ? '当前使用内部客户表' : '当前为外部填写，可直接录入或粘贴招生沟通情况'}{customerRow?.tableName && ` · ${customerRow.tableName}`}</p>
-                {trainingMode === 'follow_up' && customerRow && !loadingRow && <button type="button" onClick={() => void downloadArchive(customerRow)} className="mt-2 text-sm text-primary underline">下载这位客户的回访档案 PDF</button>}
                 <CustomerPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onPick={row => void loadRow(row)} />
               </div>
               {showProfileHistory && (
@@ -380,7 +435,7 @@ const PracticePage = () => {
             </div>
 
             {loadingRow ? <p role="status" className="rounded-lg bg-blue-50 p-4 text-sm text-blue-800">正在读取所选客户记录…</p> :
-              <CustomerPreparation key={preparationRevision} trainingMode={trainingMode} onProfileChange={setDraft} initialProfile={draft} onStart={startPractice} starting={isStarting} />}
+              <CustomerPreparation key={preparationRevision} trainingMode={trainingMode} onProfileChange={setDraft} onBackgroundChange={setFollowUpBackground} onScriptsChange={(key, scripts) => { archiveScripts.current = { key, scripts } }} initialProfile={draft} onStart={startPractice} starting={isStarting} />}
             {showVoiceSelector && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="AI 声线选择">
               <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
                 <div className="mb-5 flex items-center justify-between gap-4">
@@ -389,6 +444,12 @@ const PracticePage = () => {
                 </div>
                 <VoiceSelector selectedVoice={selectedRoleConfig?.voice || 'male-qn-qingse'} onChange={handleVoiceChange} />
               </div>
+            </div>}
+            {followUpArchiveUrl && <div role="dialog" aria-modal="true" aria-label="回访纪要 PDF" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6">
+              <section className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+                <header className="flex items-center justify-between gap-4 border-b px-5 py-3"><div><h3 className="font-semibold text-gray-900">回访纪要 PDF</h3><p className="mt-0.5 text-xs text-gray-500">已回访显示完整纪要；未完成时显示当前客户的回访建议。</p></div><div className="flex items-center gap-2"><a href={followUpArchiveUrl} download="回访纪要.pdf" className="rounded-lg border px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">下载</a><button type="button" onClick={closeFollowUpArchive} className="rounded-lg bg-gray-900 px-3 py-2 text-sm text-white hover:bg-gray-700">关闭</button></div></header>
+                <iframe title="回访纪要 PDF" src={followUpArchiveUrl} className="min-h-0 flex-1 bg-gray-100" />
+              </section>
             </div>}
           </div>
         )}

@@ -70,7 +70,7 @@ function localPriceComparison(profile: PreparationProfile): PriceComparison | un
   }
 }
 
-export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background, preparedTopics?: PreparedTopic[], scripts?: string[]) => Promise<void>; starting: boolean }) {
+export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange, onBackgroundChange, onScriptsChange }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; onBackgroundChange?: (value: Background | null) => void; onScriptsChange?: (key: string, scripts: string[]) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background, preparedTopics?: PreparedTopic[], scripts?: string[]) => Promise<void>; starting: boolean }) {
   const [profile, setProfile] = useState<PreparationProfile>(() => {
     const restored = restoreProfile(initialProfile)
     if (trainingMode === 'follow_up') restored.follow_up_expectation ||= restored.goal
@@ -98,6 +98,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const request = useRef<AbortController | null>(null)
   const generation = useRef(0)
   useEffect(() => { onProfileChange?.(profile) }, [profile, onProfileChange])
+  useEffect(() => { onBackgroundChange?.(background) }, [background, onBackgroundChange])
   const brandsDiffer = isKnown(profile.price_brand_a) && isKnown(profile.price_brand_b) && profile.price_brand_a.trim().toLowerCase() !== profile.price_brand_b.trim().toLowerCase()
   const priceFieldReady = (key: keyof PreparationProfile) => {
     if (key === 'price_concern') return isKnown(profile[key])
@@ -298,7 +299,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         </li>)}
       </ol>}
     </section>
-    {trainingMode !== 'full' && preparedForPractice.product.trim() && preparedForPractice.target.trim() && <SalesSuggestions key={trainingMode + JSON.stringify(preparedForPractice)} trainingMode={trainingMode} profile={preparedForPractice} background={background || undefined} onItems={scripts => { suggestions.current = { key: JSON.stringify(preparedForPractice), scripts } }} />}
+    {trainingMode !== 'full' && preparedForPractice.product.trim() && preparedForPractice.target.trim() && <SalesSuggestions key={trainingMode + JSON.stringify(preparedForPractice)} trainingMode={trainingMode} profile={preparedForPractice} background={background || undefined} onItems={scripts => { const key = JSON.stringify(preparedForPractice); suggestions.current = { key, scripts }; onScriptsChange?.(key, scripts) }} />}
     <p className="text-xs text-gray-500">{isFollowUp ? '回访模拟会基于客户历史与当前进度展开；未填写的信息保持未知。' : trainingMode === 'price_objection' ? '未填资料保持未知。价格模式中客户会持续关注价格顾虑，不编造报价、优惠或竞品价格。' : '未填资料保持未知。模拟设定：客户沟通谨慎、适度追问，依据你的回应调整态度。'}</p>
     <button type="button" disabled={!ready || starting || searching || preparingTopics} onClick={() => void start()} className="w-full rounded-lg bg-primary p-3 font-medium text-white disabled:opacity-40">{!ready ? '请先补充必填信息' : searching ? '正在检索相关资料…' : starting ? '正在进入对练…' : isFollowUp ? '开始回访对练' : trainingMode === 'price_objection' ? '价格比较已完整，开始对练' : '直接进入对练'}</button>
     {!ready && <p className="text-sm text-gray-500">还需填写：{missingRequiredLabels.join('、')}。</p>}

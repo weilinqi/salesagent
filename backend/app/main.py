@@ -643,7 +643,8 @@ async def _init_persona_and_first_message(websocket, session_id: str,
         # Check for pre-existing investigation_result (from SPIN flow)
         session_info = session_manager.get_session_info(session_id) or {}
         investigation_result = session_info.get("investigation_result")
-        persona = session_info.get('persona')
+        from app.services.preparation import restore_prepared_persona
+        persona = restore_prepared_persona(session_info.get('customer_context'), session_info.get('persona'))
         prepared = (session_info.get("customer_context") or {}).get("preparation")
         if not persona and prepared:
             from app.services.preparation import build_prepared_persona
@@ -858,7 +859,19 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
         scenario = db.get(Scenario, scenario_id) if scenario_id else None
         scenario_name = scenario.name if scenario else "AI客户"
         saved_phase = persisted.current_phase or 'opening'
-        saved_persona = role_config.get('__persona')
+        # Older preparation schemas dropped customer_name. Recover only from
+        # this user's stable table/row reference, never from the receptionist.
+        prepared = (customer_context or {}).get('preparation')
+        source = (user_context or {}).get('follow_up_source') or {}
+        if prepared and not prepared.get('customer_name') and source.get('tableId') and source.get('rowId'):
+            from app.models.customer_table import CustomerTable, CustomerTableRow
+            from app.services.sales_participants import customer_name_from_columns
+            table = db.get(CustomerTable, str(source['tableId']))
+            row = db.get(CustomerTableRow, str(source['rowId']))
+            if table and row and table.user_id == user.id and row.table_id == table.id:
+                customer_context = {**customer_context, 'preparation': {**prepared, 'customer_name': customer_name_from_columns(table.columns or [], row.cells or {})}}
+        from app.services.preparation import restore_prepared_persona
+        saved_persona = restore_prepared_persona(customer_context, role_config.get('__persona'))
         history = [(row.role, row.content) for row in db.query(PracticeMessage)
                    .filter(PracticeMessage.session_id == session_id)
                    .order_by(PracticeMessage.created_at, PracticeMessage.id).all()]
