@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -19,7 +19,7 @@ from app.api.v1.customers import router, _batch_delete_rows, _confirm_all_uncert
 from app.core.security import create_access_token
 from app.database import Base, get_db
 from app.models import CustomerTable, CustomerTableRow, User
-from app.models.practice import PracticeSession
+from app.models.practice import PracticeMessage, PracticeReport, PracticeSession
 from app.services.customer_tables import (
     analyze_table,
     find_repeated_field_candidates,
@@ -220,6 +220,7 @@ class CustomerTableApiTests(unittest.TestCase):
         table_id = str(uuid.uuid4())
         completed_row_id = str(uuid.uuid4())
         advice_row_id = str(uuid.uuid4())
+        completed_session_id = str(uuid.uuid4())
         with self.sessions() as db:
             table = CustomerTable(
                 id=table_id,
@@ -246,7 +247,7 @@ class CustomerTableApiTests(unittest.TestCase):
                     original_cells={}, uncertain=[],
                 ),
                 PracticeSession(
-                    id=str(uuid.uuid4()), scenario_id="archive-scenario", user_id=self.user_id,
+                    id=completed_session_id, scenario_id="archive-scenario", user_id=self.user_id,
                     status="completed", ended_at=datetime.utcnow(),
                     customer_context={"training_mode": "follow_up", "preparation": {"goal": "约定演示时间"}},
                     user_context={"follow_up_source": {"tableId": table_id, "rowId": completed_row_id}},
@@ -259,6 +260,11 @@ class CustomerTableApiTests(unittest.TestCase):
                     customer_context={"training_mode": "follow_up"},
                     user_context={"follow_up_source": {"tableId": table_id, "rowId": advice_row_id}},
                 ),
+            ])
+            started = datetime.utcnow()
+            db.add_all([
+                PracticeMessage(session_id=completed_session_id, role="user", content="您希望先了解哪一方面？", created_at=started),
+                PracticeMessage(session_id=completed_session_id, role="ai", content="我想先了解课程如何安排。", created_at=started + timedelta(seconds=1)),
             ])
             db.commit()
 
@@ -287,6 +293,47 @@ class CustomerTableApiTests(unittest.TestCase):
         self.assertEqual(memo_pdf.status_code, 200, memo_pdf.text)
         self.assertEqual(memo_pdf.headers["content-type"], "application/pdf")
         self.assertTrue(memo_pdf.content.startswith(b"%PDF"))
+
+    def test_ended_startup_with_fabricated_report_is_advice_and_includes_preparation_only(self):
+        from io import BytesIO
+        from pypdf import PdfReader
+        imported = self._import_phone_table()
+        table_id, row_id = imported["id"], imported["rows"][0]["id"]
+        session_id = str(uuid.uuid4())
+        with self.sessions() as db:
+            db.add(PracticeSession(
+                id=session_id, scenario_id="archive-scenario", user_id=self.user_id, status="completed",
+                customer_context={"training_mode":"follow_up", "preparation":{"product":"设备"}, "preparation_background":{"sources":[
+                    {"title":"已保存的设备维护资料", "summary":"设备使用前先检查运行状态。", "url":"https://example.com/saved"}]}},
+                user_context={"follow_up_source":{"tableId":table_id,"rowId":row_id}, "follow_up_bubbles":["您之前的设备现在运行情况如何？"]},
+            ))
+            db.add(PracticeMessage(session_id=session_id, role="ai", content="你好，想了解什么？"))
+            db.add(PracticeReport(session_id=session_id, summary="虚构的训练总结", key_points=["虚构的优点"]))
+            db.commit()
+        archive = self.client.get("/api/v1/customer-tables/follow-up-archives", headers=self.headers(self.user_id)).json()
+        item = next(item for item in archive["items"] if item["row_id"] == row_id)
+        self.assertEqual(item["archive_type"], "advice")
+        self.assertEqual(item["follow_up_count"], 0)
+        url = f"/api/v1/customer-tables/follow-up-archives/{table_id}/{row_id}/pdf"
+        saved = self.client.get(url, headers=self.headers(self.user_id))
+        self.assertEqual(saved.status_code, 200, saved.text)
+        saved_text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(saved.content)).pages)
+        self.assertIn("已保存的设备维护资料", saved_text)
+        self.assertIn("您之前的设备现在运行情况如何", saved_text)
+        self.assertNotIn("虚构的", saved_text)
+        self.assertNotIn("做得好的部分", saved_text)
+        response = self.client.post(url, headers=self.headers(self.user_id), json={
+            "profile":{"product":"设备"},
+            "background":{"sources":[{"title":"设备保养指南", "summary":"设备需定期检查。", "url":"https://example.com/guide"}]},
+            "bubbles":["您想先了解设备的哪些维护项目？"],
+            "report":{"summary":"请求中的假总结也应忽略"},
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages)
+        for expected in ("客户回访建议", "设备保养指南", "您想先了解设备的哪些维护项目"):
+            self.assertIn(expected, text)
+        for forbidden in ("做得好的部分", "历史回访要点", "训练总结", "虚构的优点", "请求中的假总结"):
+            self.assertNotIn(forbidden, text)
 
 
     def test_batch_helpers_confirm_and_delete_rows(self):

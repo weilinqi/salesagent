@@ -120,11 +120,19 @@ const api = {
     return response.data
   },
 
-  async getFollowUpArchivePdf(tableId: string, rowId: string, signal?: AbortSignal): Promise<Blob> {
-    const response = await axios.get(`${API_BASE}/follow-up-archives/${tableId}/${rowId}/pdf`, {
+  async getFollowUpArchivePdf(tableId: string, rowId: string, signal?: AbortSignal, preparation?: {
+    profile?: Partial<Record<string, string>>; background?: unknown; bubbles?: string[]
+  }): Promise<Blob> {
+    const response = await axios.request<Blob>({
+      url: `${API_BASE}/follow-up-archives/${tableId}/${rowId}/pdf`,
+      method: preparation ? 'POST' : 'GET', data: preparation,
       responseType: 'blob', signal,
     })
-    return response.data
+    const pdf: Blob = response.data
+    if (!pdf.size || await pdf.slice(0, 5).text() !== '%PDF-') {
+      throw new Error('未收到有效的回访纪要 PDF，请重新加载后重试。')
+    }
+    return pdf
   },
 
   async getTable(

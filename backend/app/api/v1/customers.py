@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import PureWindowsPath
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -15,9 +15,12 @@ from sqlalchemy.orm import Session
 from app.core.security import get_current_user
 from app.database import get_db
 from app.models.customer_table import CustomerTable, CustomerTableRow
-from app.models.practice import PracticeReport, PracticeSession, PracticeSummary
+from app.models.practice import PracticeMessage, PracticeReport, PracticeSession, PracticeSummary
 from app.models.user import User
-from app.services.follow_up_archive_pdf import render_follow_up_archive_pdf
+from app.services.follow_up_archive_pdf import has_practice_exchange, render_follow_up_archive_pdf
+from app.services.preparation import PreparationProfile
+from app.services.sales_material import MaterialBackground
+from app.services.sales_participants import customer_name_from_columns, is_salesperson_column
 from app.services.customer_tables import (
     ALLOWED_TYPES,
     MAX_UPLOAD_BYTES,
@@ -33,6 +36,12 @@ from app.services.customer_tables import (
 
 router = APIRouter(prefix="/customer-tables", tags=["客户管理"])
 DEFAULT_PAGE_SIZE = 5
+
+
+class ArchivePreparationRequest(BaseModel):
+    profile: PreparationProfile = Field(default_factory=PreparationProfile)
+    background: MaterialBackground = Field(default_factory=MaterialBackground)
+    bubbles: list[str] = Field(default_factory=list, max_length=10)
 
 
 class CustomerColumnResponse(BaseModel):
@@ -223,6 +232,8 @@ def _archive_value(table: CustomerTable, row: CustomerTableRow, aliases: set[str
     """Get the first non-empty cell whose inferred/original header matches aliases."""
     cells = row.cells or {}
     for column in table.columns or []:
+        if is_salesperson_column(column):
+            continue
         labels = (column.get("label"), column.get("source_header"))
         if not any(_archive_label(label) in aliases for label in labels):
             continue
@@ -234,7 +245,7 @@ def _archive_value(table: CustomerTable, row: CustomerTableRow, aliases: set[str
 
 _ARCHIVE_NAME_HEADERS = {
     _archive_label(label) for label in (
-        "客户姓名", "客户名", "姓名", "联系人", "联系人姓名", "家长信息", "家长姓名", "学生姓名",
+        "客户名称", "客户姓名", "客户名", "姓名", "联系人", "联系人姓名", "家长信息", "家长姓名", "学生姓名",
     )
 }
 _ARCHIVE_GRADE_HEADERS = {
@@ -259,7 +270,7 @@ _ARCHIVE_PROGRESS_HEADERS = {
 
 def _archive_customer(table: CustomerTable, row: CustomerTableRow) -> dict[str, Any]:
     """Create a compact, schema-agnostic archive projection for one table row."""
-    name = _archive_value(table, row, _ARCHIVE_NAME_HEADERS)
+    name = customer_name_from_columns(table.columns or [], row.cells or {}) or _archive_value(table, row, _ARCHIVE_NAME_HEADERS)
     subject = _archive_value(table, row, _ARCHIVE_SUBJECT_HEADERS)
     history_values = [
         normalize_text((row.cells or {}).get(str(column.get("key") or ""), ""))
@@ -292,12 +303,12 @@ def _archive_customer(table: CustomerTable, row: CustomerTableRow) -> dict[str, 
     }
 
 
-def _completed_follow_up_sessions(
+def _linked_follow_up_sessions(
     db: Session,
     user_id: str,
     known_sources: set[tuple[str, str]],
 ) -> dict[tuple[str, str], list[PracticeSession]]:
-    """Map completed follow-up sessions to their stable table+row source.
+    """Map owned follow-up sessions to their stable table+row source.
 
     A name/phone match is intentionally not used: two imported tables can have
     the same name, and the stable source IDs prevent historical records from
@@ -306,7 +317,6 @@ def _completed_follow_up_sessions(
     grouped: dict[tuple[str, str], list[PracticeSession]] = {}
     sessions = db.query(PracticeSession).filter(
         PracticeSession.user_id == user_id,
-        PracticeSession.status == "completed",
     ).order_by(PracticeSession.ended_at.desc(), PracticeSession.created_at.desc()).all()
     for session in sessions:
         context = session.customer_context or {}
@@ -318,6 +328,27 @@ def _completed_follow_up_sessions(
             continue
         grouped.setdefault(key, []).append(session)
     return grouped
+
+
+def _completed_follow_up_sessions(db, user_id, known_sources):
+    grouped = _linked_follow_up_sessions(db, user_id, known_sources)
+    completed = [session for group in grouped.values() for session in group if session.status == "completed"]
+    if not completed:
+        return {}
+    messages: dict[str, list[dict[str, Any]]] = {}
+    for message in db.query(PracticeMessage).filter(PracticeMessage.session_id.in_([session.id for session in completed])).order_by(
+        PracticeMessage.created_at, PracticeMessage.id,
+    ).all():
+        messages.setdefault(message.session_id, []).append({"role": message.role, "content": message.content})
+    return {key: valid for key, group in grouped.items()
+            if (valid := [session for session in group if session.status == "completed" and has_practice_exchange(messages.get(session.id, []))])}
+
+
+def _archive_preparations_payload(sessions):
+    return [{"profile": (session.customer_context or {}).get("preparation") or {},
+             "background": (session.customer_context or {}).get("preparation_background") or {},
+             "bubbles": (session.user_context or {}).get("follow_up_bubbles") or []}
+            for session in sessions]
 
 
 def _archive_sessions_payload(db: Session, sessions: list[PracticeSession]) -> list[dict[str, Any]]:
@@ -570,9 +601,11 @@ async def list_follow_up_archives(
 
 
 @router.get("/follow-up-archives/{table_id}/{row_id}/pdf")
+@router.post("/follow-up-archives/{table_id}/{row_id}/pdf")
 async def get_follow_up_archive_pdf(
     table_id: str,
     row_id: str,
+    body: Optional[ArchivePreparationRequest] = Body(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -583,7 +616,12 @@ async def get_follow_up_archive_pdf(
     sessions = _completed_follow_up_sessions(
         db, current_user.id, {(table_id, row_id)}
     ).get((table_id, row_id), [])
-    pdf_bytes = render_follow_up_archive_pdf(customer, _archive_sessions_payload(db, sessions))
+    saved = _linked_follow_up_sessions(db, current_user.id, {(table_id, row_id)}).get((table_id, row_id), [])
+    historical_ids = {session.id for session in sessions}
+    preparations = _archive_preparations_payload([session for session in saved if session.id not in historical_ids])
+    if body:
+        preparations.insert(0, body.model_dump(mode="json"))
+    pdf_bytes = render_follow_up_archive_pdf(customer, _archive_sessions_payload(db, sessions), preparations)
     filename = "follow-up-memo.pdf" if sessions else "follow-up-advice.pdf"
     return Response(
         content=pdf_bytes,
@@ -591,6 +629,7 @@ async def get_follow_up_archive_pdf(
         headers={
             "Content-Disposition": f'inline; filename="{filename}"',
             "Content-Length": str(len(pdf_bytes)),
+            "Cache-Control": "no-store",
         },
     )
 @router.get("/{table_id}", response_model=CustomerTableDetail)
