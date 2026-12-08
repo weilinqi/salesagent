@@ -21,13 +21,16 @@ from app.models.user import User
 from app.services.follow_up_archive_pdf import has_practice_exchange, render_follow_up_archive_pdf
 from app.services.preparation import PreparationProfile
 from app.services.sales_material import MaterialBackground
-from app.services.sales_participants import is_salesperson_column
+from app.services.sales_participants import customer_name_from_columns, is_salesperson_column
+from app.services.customer_import import complete_imported_table
 from app.services.customer_tables import (
     ALLOWED_TYPES,
+    MAX_COLUMNS,
     MAX_UPLOAD_BYTES,
     CustomerTableError,
+    _cell_issue,
     _normalized_field_name,
-    analyze_table,
+    analyze_tables,
     find_repeated_field_candidates,
     find_repeated_uncertain_field_candidates,
     is_uncertainty_actionable,
@@ -90,9 +93,23 @@ class CustomerTableDetail(CustomerTableSummary):
     page_size: int
 
 
+class CustomerTableImportResponse(CustomerTableDetail):
+    imported_tables: list[CustomerTableSummary]
+    added_rows: int
+    filled_cells: int
+    synced_tables: int
+
+
+class ConfirmItemRequest(BaseModel):
+    column_key: str
+    label: str
+    value: str
+
+
 class RowUpdateRequest(BaseModel):
     cells: dict[str, str] = Field(default_factory=dict)
     confirm_keys: list[str] = Field(default_factory=list)
+    confirm_items: list[ConfirmItemRequest] = Field(default_factory=list, max_length=100)
     confirm_all: bool = False
 
 
@@ -145,6 +162,7 @@ class FollowUpArchiveResponse(BaseModel):
     page: int
     page_size: int
     available_grades: list[str]
+    available_tables: list[CustomerTableSummary]
 
 
 
@@ -197,27 +215,39 @@ def _summary(table: CustomerTable) -> CustomerTableSummary:
     )
 
 
-def _row_response(row: CustomerTableRow) -> CustomerRowResponse:
+def _row_response(row: CustomerTableRow, uncertain_items: Optional[list[dict[str, Any]]] = None) -> CustomerRowResponse:
     return CustomerRowResponse(
         id=row.id,
         position=row.position,
         cells=row.cells or {},
         original_cells=row.original_cells or {},
-        uncertain=row.uncertain or [],
+        uncertain=(row.uncertain or []) if uncertain_items is None else uncertain_items,
     )
 
 
-def _detail(table: CustomerTable, page: int, page_size: int, search: str = "") -> CustomerTableDetail:
+def _detail(table: CustomerTable, page: int, page_size: int, search: str = "", pending_only: bool = False) -> CustomerTableDetail:
     rows = list(table.rows)
+    columns_by_key = {str(column.get("key")): column for column in (table.columns or [])}
+
+    def pending_items(row):
+        return [item for item in (row.uncertain or []) if not item.get("reviewed", False)
+                and is_uncertainty_actionable(columns_by_key.get(str(item.get("column_key") or "")), row.cells or {}, item)]
+
+    if pending_only:
+        # Filter before pagination, preserving original order and row numbers.
+        rows = [row for row in rows if pending_items(row)]
     needle = search.strip().casefold()
     if needle:
         rows = [row for row in rows if needle in json.dumps(row.cells or {}, ensure_ascii=False).casefold()]
     total = len(rows)
+    if pending_only:
+        page = min(page, max(1, (total + page_size - 1) // page_size))
     start = (page - 1) * page_size
     selected = rows[start:start + page_size]
     return CustomerTableDetail(
         **_summary(table).model_dump(),
-        rows=[_row_response(row) for row in selected],
+        rows=[_row_response(row, uncertain_items=pending_items(row)) if pending_only else _row_response(row)
+              for row in selected],
         total=total,
         page=page,
         page_size=page_size,
@@ -355,8 +385,80 @@ def _archive_date_boundary(value: Optional[str], label: str, is_end: bool = Fals
     return parsed + timedelta(days=1) if is_end and len(value) == 10 else parsed
 
 
-def _refresh_legacy_table_schema(db: Session, table: CustomerTable) -> None:
-    """Repair deterministic recognition issues in tables imported before parser updates."""
+def _organize_repeated_table_fields(table: CustomerTable) -> bool:
+    """Move repeated missing fields into columns without changing user values."""
+    columns = list(table.columns or [])
+    rows = list(table.rows)
+    candidates = find_repeated_field_candidates(columns, [
+        [normalize_text((row.cells or {}).get(str(column.get("key")))) for column in columns]
+        for row in rows
+    ])
+    # Merge the scans: some rows have only labelled text and others only cards.
+    # Reconciling cards must not omit the rows that had no review card.
+    pending = find_repeated_uncertain_field_candidates(columns, [list(row.uncertain or []) for row in rows])
+    extracted = {_normalized_field_name(candidate["label"]): candidate for candidate in candidates}
+    for candidate in pending:
+        other = extracted.get(_normalized_field_name(candidate["label"]))
+        if other:
+            candidate["values"] = [pending_value or text_value for pending_value, text_value in zip(candidate["values"], other["values"])]
+    pending_names = {_normalized_field_name(candidate["label"]) for candidate in pending}
+    candidates = [candidate for candidate in candidates if _normalized_field_name(candidate["label"]) not in pending_names] + pending
+    changed = False
+    for candidate in candidates:
+        key = str(candidate.get("target_column_key") or "")
+        if not key:
+            if len(columns) >= MAX_COLUMNS:
+                continue
+            key = f"col_{uuid.uuid4().hex[:12]}"
+            columns.append({
+                "key": key, "label": candidate["label"], "source_header": candidate["label"],
+                "semantic_type": candidate["semantic_type"], "confidence": candidate["confidence"],
+                "derived_from": candidate["source_label"],
+            })
+            changed = True
+        target = next(column for column in columns if column["key"] == key)
+        for row, value in zip(rows, candidate["values"]):
+            if not value:
+                continue
+            cells = dict(row.cells or {})
+            originals = dict(row.original_cells or {})
+            current = normalize_text(cells.get(key))
+            manually_cleared = key in cells and not current and bool(normalize_text(originals.get(key)))
+            if manually_cleared or (current and current != value):
+                continue
+            if cells.get(key) != value:
+                cells[key] = value
+                row.cells = cells
+                changed = True
+            if key not in originals:
+                originals[key] = value
+                row.original_cells = originals
+                changed = True
+            if candidate.get("source_kind") != "uncertain":
+                continue
+            reviewed_items = []
+            for item in row.uncertain or []:
+                updated = dict(item)
+                if (not item.get("reviewed", False)
+                        and _normalized_field_name(str(item.get("label") or "")) == candidate["uncertain_label"]
+                        and normalize_text(item.get("value")) == value):
+                    issue = _cell_issue(target, value)
+                    updated["column_key"] = key
+                    if issue:
+                        updated["reason"] = issue
+                    else:
+                        updated["reviewed"] = True
+                reviewed_items.append(updated)
+            if reviewed_items != (row.uncertain or []):
+                row.uncertain = reviewed_items
+                changed = True
+    if columns != (table.columns or []):
+        table.columns = columns
+    return changed
+
+
+def _repair_customer_table_schema(table: CustomerTable) -> bool:
+    """Use all stored rows to repair types and consolidate repeated fields."""
     rows = list(table.rows)
     columns, uncertainties = refresh_existing_table_schema(
         list(table.columns or []),
@@ -368,8 +470,14 @@ def _refresh_legacy_table_schema(db: Session, table: CustomerTable) -> None:
         if uncertain != (row.uncertain or []):
             row.uncertain = uncertain
             changed = True
-    if changed:
+    if columns != (table.columns or []):
         table.columns = columns
+    return _organize_repeated_table_fields(table) or changed
+
+
+def _refresh_legacy_table_schema(db: Session, table: CustomerTable) -> None:
+    """Persist automatic repairs when an existing table is opened."""
+    if _repair_customer_table_schema(table):
         db.commit()
         db.refresh(table)
 
@@ -428,7 +536,7 @@ async def list_customer_tables(
     return [_summary(table) for table in tables]
 
 
-@router.post("/import", response_model=CustomerTableDetail, status_code=status.HTTP_201_CREATED)
+@router.post("/import", response_model=CustomerTableImportResponse, status_code=status.HTTP_201_CREATED)
 async def import_customer_table(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
@@ -442,41 +550,55 @@ async def import_customer_table(
     if len(contents) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="文件不能超过 10 MB")
 
-    latest = db.query(CustomerTable).filter(
+    existing_tables = db.query(CustomerTable).filter(
         CustomerTable.user_id == current_user.id
-    ).order_by(CustomerTable.updated_at.desc()).first()
+    ).order_by(CustomerTable.updated_at.desc()).all()
+    latest = existing_tables[0] if existing_tables else None
     template_columns = latest.columns if latest else None
     try:
-        analyzed = await analyze_table(filename, contents, template_columns=template_columns)
+        analyzed_tables = await analyze_tables(filename, contents, template_columns=template_columns)
     except CustomerTableError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail="表格分析失败，请稍后重试") from exc
 
-    table = CustomerTable(
-        id=str(uuid.uuid4()),
-        user_id=current_user.id,
-        name=analyzed["name"],
-        source_filename=analyzed["source_filename"],
-        source_sheet=analyzed["source_sheet"],
-        header_row=analyzed["header_row"],
-        columns=analyzed["columns"],
-        row_count=len(analyzed["rows"]),
-    )
-    for item in analyzed["rows"]:
-        table.rows.append(CustomerTableRow(
-            id=str(uuid.uuid4()),
-            position=item["position"],
-            cells=item["cells"],
-            original_cells=item["original_cells"],
-            uncertain=item["uncertain"],
-        ))
-    db.add(table)
+    imported_tables = []
+    added_rows, filled_cells, synced_tables = 0, 0, 0
+    for analyzed in analyzed_tables:
+        existing = next((table for table in existing_tables
+                         if (table.source_filename or '').casefold() == filename.casefold()
+                         and (table.source_sheet or '') == analyzed['source_sheet']), None)
+        if existing:
+            added, filled = complete_imported_table(existing, analyzed)
+            _repair_customer_table_schema(existing)
+            added_rows += added
+            filled_cells += filled
+            synced_tables += 1
+            imported_tables.append(existing)
+            continue
+        table = CustomerTable(
+            id=str(uuid.uuid4()), user_id=current_user.id, name=analyzed['name'],
+            source_filename=filename, source_sheet=analyzed['source_sheet'],
+            header_row=analyzed['header_row'], columns=analyzed['columns'], row_count=len(analyzed['rows']),
+        )
+        for item in analyzed['rows']:
+            table.rows.append(CustomerTableRow(id=str(uuid.uuid4()), position=item['position'],
+                                              cells=item['cells'], original_cells=item['original_cells'], uncertain=item['uncertain']))
+        db.add(table)
+        _repair_customer_table_schema(table)
+        imported_tables.append(table)
+        added_rows += len(analyzed['rows'])
     db.commit()
-    db.refresh(table)
-    return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
+    return CustomerTableImportResponse(
+        **_detail(imported_tables[0], page=1, page_size=DEFAULT_PAGE_SIZE).model_dump(),
+        imported_tables=[_summary(table) for table in imported_tables], added_rows=added_rows,
+        filled_cells=filled_cells, synced_tables=synced_tables,
+    )
+
+
 @router.get("/follow-up-archives", response_model=FollowUpArchiveResponse)
 async def list_follow_up_archives(
+    table_id: str = Query("", max_length=36),
     keyword: str = Query("", max_length=200),
     grade: str = Query("", max_length=80),
     archive_status: str = Query("all", pattern="^(all|practiced|unpracticed)$"),
@@ -500,6 +622,11 @@ async def list_follow_up_archives(
     tables = db.query(CustomerTable).filter(
         CustomerTable.user_id == current_user.id
     ).order_by(CustomerTable.updated_at.desc(), CustomerTable.created_at.desc()).all()
+    available_tables = [_summary(table) for table in tables]
+    if table_id:
+        tables = [table for table in tables if table.id == table_id]
+        if not tables:
+            raise HTTPException(status_code=404, detail="客户表格不存在")
     for table in tables:
         _refresh_legacy_table_schema(db, table)
 
@@ -561,6 +688,7 @@ async def list_follow_up_archives(
         page=page,
         page_size=page_size,
         available_grades=available_grades,
+        available_tables=available_tables,
     )
 
 
@@ -602,12 +730,13 @@ async def get_customer_table(
     page: int = Query(1, ge=1),
     page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=200),
     search: str = Query("", max_length=200),
+    pending_only: bool = Query(False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     table = _owned_table(db, table_id, current_user.id)
     _refresh_legacy_table_schema(db, table)
-    return _detail(table, page=page, page_size=page_size, search=search)
+    return _detail(table, page=page, page_size=page_size, search=search, pending_only=pending_only)
 
 
 @router.get("/{table_id}/rows/{row_id}/practice-profile")
@@ -634,10 +763,12 @@ async def update_customer_row(
     row.cells = cells
 
     reviewed_keys = set(payload.confirm_keys)
+    reviewed_items = {(item.column_key, item.label, item.value) for item in payload.confirm_items}
     uncertain = []
     for item in (row.uncertain or []):
         value = dict(item)
-        if payload.confirm_all or value.get("column_key") in reviewed_keys:
+        item_identity = (str(value.get("column_key") or ""), str(value.get("label") or ""), str(value.get("value") or ""))
+        if payload.confirm_all or value.get("column_key") in reviewed_keys or item_identity in reviewed_items:
             value["reviewed"] = True
         uncertain.append(value)
     row.uncertain = uncertain
@@ -750,74 +881,9 @@ async def derive_repeated_customer_fields(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Turn strongly repeated `field: value` snippets into editable columns."""
+    """Run the same repairs as automatic table loading, including old cards."""
     table = _owned_table(db, table_id, current_user.id)
-    columns = list(table.columns or [])
-    rows = list(table.rows)
-    data_rows = [
-        [str((row.cells or {}).get(str(column.get("key")), "")) for column in columns]
-        for row in rows
-    ]
-    candidates = find_repeated_field_candidates(columns, data_rows)
-    repeated_names = {
-        _normalized_field_name(str(candidate.get("label") or ""))
-        for candidate in candidates
-    }
-    uncertain_candidates = find_repeated_uncertain_field_candidates(
-        columns,
-        [list(row.uncertain or []) for row in rows],
-    )
-    candidates += [
-        candidate for candidate in uncertain_candidates
-        if _normalized_field_name(str(candidate.get("label") or "")) not in repeated_names
-    ]
-    if not candidates:
-        return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
-
-    available_slots = max(0, 80 - len(columns))
-    for candidate in candidates:
-        key = str(candidate.get("target_column_key") or "")
-        if not key:
-            if available_slots <= 0:
-                continue
-            key = f"col_{uuid.uuid4().hex[:12]}"
-            available_slots -= 1
-            columns.append({
-                "key": key,
-                "label": candidate["label"],
-                "source_header": candidate["label"],
-                "semantic_type": candidate["semantic_type"],
-                "confidence": candidate["confidence"],
-                "derived_from": candidate["source_label"],
-            })
-        for row, value in zip(rows, candidate["values"]):
-            cells = dict(row.cells or {})
-            current_value = normalize_text(str(cells.get(key) or ""))
-            can_apply_value = not current_value or current_value == value
-            if value and can_apply_value:
-                cells[key] = value
-                row.cells = cells
-                original_cells = dict(row.original_cells or {})
-                original_cells[key] = value
-                row.original_cells = original_cells
-            if candidate.get("source_kind") == "uncertain" and value and can_apply_value:
-                target_label = str(candidate.get("uncertain_label") or "")
-                reviewed_items = []
-                for item in (row.uncertain or []):
-                    updated_item = dict(item)
-                    item_label = _normalized_field_name(str(updated_item.get("label") or ""))
-                    item_value = normalize_text(str(updated_item.get("value") or ""))
-                    if (
-                        not updated_item.get("reviewed", False)
-                        and item_label == target_label
-                        and item_value == value
-                    ):
-                        updated_item["reviewed"] = True
-                    reviewed_items.append(updated_item)
-                row.uncertain = reviewed_items
-    table.columns = columns
-    db.commit()
-    db.refresh(table)
+    _refresh_legacy_table_schema(db, table)
     return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
 
 

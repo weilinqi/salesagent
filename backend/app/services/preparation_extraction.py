@@ -1,6 +1,7 @@
 """Tolerant structured extraction and conservative local recovery."""
 import json
 import re
+from app.services.school_context import extract_school
 
 ALIASES = {
     'student_name': ['student_name', '学生姓名', '学员姓名'],
@@ -18,10 +19,11 @@ ALIASES = {
     'industry': ['industry', '推销行业', '行业'],
     'product': ['product', '拟推荐课程或服务', '拟推荐课程', '产品或服务', '比较的产品或班型', '推销产品', '产品'],
     'target': ['target', '沟通对象身份', '对象身份／职务', '对象身份/职务', '客户身份／职务', '推销对象', '对象'],
-    'organization': ['organization', '就读学校／校区', '关联公司／机构', '客户所属机构／关联人物', '公司', '机构', '学校'],
+    'organization': ['organization', '就读学校／校区', '关联公司／机构', '客户所属机构／关联人物', '公司', '机构'],
     'needs': ['needs', '学习情况与需求', '学科学习状况', '需求与使用场景', '对象需求', '需求'],
     'preferences': ['preferences', '家长或学生顾虑', '喜好与顾虑', '喜好', '顾虑'],
     'goal': ['goal', '本次沟通目标', '本次练习目标', '练习目标', '目标'],
+    'school': ['school', '客户学校', '就读学校', '所在学校', '学校'],
     'price_brand_a': ['price_brand_a', 'A·我方品牌／机构', 'A品牌', '我方品牌'],
     'price_brand_b': ['price_brand_b', 'B·对比品牌／机构', 'B品牌', '对比品牌'],
     'price_brand_c': ['price_brand_c', 'C·其他对比品牌／机构', 'C品牌', '其他对比品牌'],
@@ -63,6 +65,10 @@ def parse_extraction(raw):
 def extract_explicit_information(message):
     """Only recover explicit labelled values and narrow sales sentence patterns."""
     result = {}
+    school_name = extract_school(message)
+    if school_name:
+        result['school'] = school_name
+        result['organization'] = school_name
     clauses = re.split(r'[,，;；。\n]+', message)
     for clause in clauses:
         clause = clause.strip()
@@ -80,6 +86,7 @@ def extract_explicit_information(message):
             school = re.match(r'就读于(.+?(?:学校|中学|小学|大学))的(.+)$', value)
             if school:
                 result.setdefault('organization', school[1])
+                result.setdefault('school', school[1])
                 value = school[2]
             result.setdefault('target', value)
         need = re.match(r'^(?:家长|客户|对方)(?:想让|希望|需要|想要)(.+)$', clause)

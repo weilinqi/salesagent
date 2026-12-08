@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from app.services.llm import get_minimax_service
 from app.services.search import search_via_mcp, SearchUnavailable
+from app.services.school_context import is_school, school_search_name, school_result_matches
 
 LABELS = {
     'customer_name': '客户姓名', 'extras': '客户表格补充信息',
@@ -21,6 +22,7 @@ LABELS = {
     'product': '拟推荐课程或服务', 'target': '沟通对象身份', 'goal': '本次练习目标',
     'industry': '推销行业', 'scale': '客户规模', 'needs': '学习情况与需求',
     'organization': '就读学校／校区', 'preferences': '家长或学生顾虑',
+    'school': '客户或客户子女就读的学校（可用简称），不是销售方或培训品牌',
     'price_brand_a': 'A·我方品牌／机构', 'price_brand_b': 'B·对比品牌／机构',
     'price_brand_c': 'C·其他对比品牌／机构', 'price_comparison_aspect': '价格比较方面',
     'price_concern': '客户的具体价格顾虑',
@@ -47,6 +49,7 @@ class PreparationProfile(BaseModel):
     product: str = ''
     target: str = ''
     organization: str = ''
+    school: str = ''
     needs: str = ''
     preferences: str = ''
     goal: str = ''
@@ -55,9 +58,6 @@ class PreparationProfile(BaseModel):
     price_brand_c: str = ''
     price_comparison_aspect: str = ''
     price_concern: str = ''
-    history_summary: str = ''
-    current_progress: str = ''
-    follow_up_expectation: str = ''
 
     @field_validator('*', mode='before')
     @classmethod
@@ -92,6 +92,7 @@ class BackgroundRequest(BaseModel):
     subject: str = Field(default='', max_length=1000)
     target: str = Field(default="", max_length=1000)
     organization: str = Field(default='', max_length=1000)
+    school: str = Field(default='', max_length=1000)
     product: str = Field(default='', max_length=1000)
     needs: str = Field(default='', max_length=1000)
     training_mode: Literal['full', 'rejection', 'price_objection', 'follow_up'] = 'full'
@@ -144,6 +145,12 @@ async def collect_information(profile, message, training_mode='full'):
         else:
             reason = '暂时无法连接模型整理服务。'
         warning = reason + ('已自动提取明确的信息，原文已保留，可重试完善。' if extracted else '原文已保留，请重试。')
+    explicit = extract_explicit_information(message)
+    if explicit.get('school'):
+        extracted['school'] = explicit['school']
+    if training_mode != 'follow_up' and extracted.get('school'):
+        extracted.setdefault('organization', extracted['school'])
+        extracted['school'] = ''
     for key in values:
         if not values[key] and isinstance(extracted.get(key), str):
             values[key] = extracted[key].strip()[:1000]
@@ -159,11 +166,12 @@ async def collect_information(profile, message, training_mode='full'):
     return {'profile': updated.model_dump(), 'questions': questions, 'ready': (updated.price_ready if training_mode == 'price_objection' else not missing),
             'price_ready': updated.price_ready, 'warning': warning, 'success': success}
 
-async def lookup_overview(organization, rows=None):
+async def lookup_overview(organization, rows=None, school_context=False):
     """Keep one sourced profile fact; missing qualifications remain unknown."""
     from app.services.research_digest import entity_matches
     if rows is None:
-        query = organization + ' 背景概况 官方简介 企业影响力 学校层次 个人成就 排名榜单年份'
+        query = (school_search_name(organization) + ' 学校 官网 教育局 背景概况 学校简介 办学 校史' if school_context or is_school(organization)
+                 else organization + ' 背景概况 官方简介 企业影响力 学校层次 个人成就 排名榜单年份')
         try:
             rows = await asyncio.wait_for(search_via_mcp(query, 6), timeout=12)
         except Exception:
@@ -183,6 +191,8 @@ async def lookup_overview(organization, rows=None):
         if not isinstance(url, str) or not url.startswith(('https://', 'http://')) or not summary:
             continue
         if not entity_matches(organization, corpus):
+            continue
+        if (school_context or is_school(organization)) and not school_result_matches(organization, corpus):
             continue
         if any(term in corpus.lower() for term in ('评价', '评论', '口碑', '好评', '差评', '测评', '投诉', 'review', 'rating')):
             continue
@@ -285,6 +295,7 @@ def _split_points(text: str, limit: int = 5) -> list:
 
 def build_prepared_persona(data, background=None):
     profile = PreparationProfile(**data)
+    school = profile.school or (profile.organization if is_school(profile.organization) else '')
     background_text = '用户提供的对象资料；未填写的个人或机构信息保持未知，不编造真实事实。'
     for key in ("student_name", "grade", "subject", "enrolled_course", "enrollment_intent", "current_progress", "history_summary", "last_contact", "next_step"):
         if value := getattr(profile, key):
@@ -305,7 +316,7 @@ def build_prepared_persona(data, background=None):
     concern_points = _split_points(profile.preferences)
     speaking_as_student = re.search(r'学生|学员|初中生|高中生|小学生', profile.target) and not re.search(r'家长|爸|妈|父|母|监护', profile.target)
     speaker = profile.student_name if speaking_as_student and profile.student_name else profile.customer_name
-    return {'name': speaker or '模拟客户', 'customer_name': speaker, 'title': profile.target, 'company': profile.organization,
+    return {'name': speaker or '模拟客户', 'customer_name': speaker, 'title': profile.target, 'company': '' if school == profile.organization else profile.organization, 'school': school,
             'industry': profile.industry, 'background': background_text,
             'product': profile.product, 'customer_needs': profile.needs,
             'price_brand_a': profile.price_brand_a, 'price_brand_b': profile.price_brand_b,

@@ -32,7 +32,7 @@ function harness(overrides = {}) {
     },
     useState: value => {
       const slot = cursor++
-      const index = (slots[slot] ||= { state: states.push(value) - 1 }).state
+      const index = (slots[slot] ||= { state: states.push(typeof value === 'function' ? value() : value) - 1 }).state
       return [states[index], next => { states[index] = typeof next === 'function' ? next(states[index]) : next }]
     },
     useEffect: (effect, dependencies) => {
@@ -42,6 +42,8 @@ function harness(overrides = {}) {
       effects.push(() => { previous?.cleanup?.(); slot.cleanup = effect(); return slot.cleanup })
     },
   }
+  react.useCallback = (callback, dependencies) => react.useMemo(() => callback, dependencies)
+  react.useLayoutEffect = react.useEffect
   const cache = new Map()
   const client = axios.create()
   client.isAxiosError = axios.isAxiosError

@@ -12,6 +12,7 @@ HEADERS = {
     "target": ("沟通对象", "服务对象", "客户身份", "身份", "职务", "角色", "与学生关系"),
     "grade": ("年级", "所在年级", "就读年级", "学段"),
     "subject": ("学科", "科目", "意向学科", "需求学科", "薄弱学科"),
+    "school": ("学校", "客户学校", "就读学校", "所在学校", "学生学校", "孩子学校"),
     "organization": ("学校", "所在学校", "就读学校", "校区", "所在校区", "所属机构", "机构", "客户机构", "公司", "关联公司", "关联机构"),
     "needs": ("学科状况", "学科学习状况", "学习情况", "学习需求", "学习困难", "客户需求", "痛点", "需求"),
     "product": ("拟推荐课程", "意向课程", "课程名称", "推销产品", "产品或服务", "产品名称", "课程", "产品", "班型"),
@@ -61,5 +62,7 @@ def enrollment_profile(columns, cells, uncertain=()):
     if not profile.get("customer_name") and profile.get("student_name"):
         profile["customer_name"] = profile["student_name"]
         contact_role = "学生"
+    if profile.get("school"):
+        profile.setdefault("organization", profile["school"])
     profile.setdefault("target", contact_role)
     return PreparationProfile(**profile, industry="教育培训", extras="；".join(extras)[:1000])

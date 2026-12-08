@@ -4,6 +4,7 @@ import json
 import re
 from datetime import datetime, timezone
 from app.services.llm import get_minimax_service
+from app.services.school_context import school_aliases, school_search_name, is_school
 
 
 async def ask_json(instruction, data, timeout=15):
@@ -64,9 +65,11 @@ def make_plans(roles):
     scope = ' '.join(subjects) or product
     plans = []
     if customer:
-        plans.append(('机构背景', f'"{customer}" 简介 培养方向 主营业务', customer, []))
+        education = is_school(customer) or any(word in product + context for word in ('课程', '教培', '学生', '家长', '辅导', '年级'))
+        query_name = school_search_name(customer) if education else customer
+        plans.append(('机构背景', f'"{query_name}" ' + ('学校 官网 教育局 学校简介 办学 校史' if education else '简介 培养方向 主营业务'), customer, []))
         plans.append(('课程大纲' if subjects else '相关业务与需求',
-                      f'"{customer}" {scope} {context} ' + ('课程体系 教学大纲 学习要求' if subjects else '业务场景 发展方向'), customer, subjects))
+                      f'"{query_name}" {scope} {context} ' + ('学校 课程体系 教学大纲 学习要求' if education else '业务场景 发展方向'), customer, subjects))
     if product:
         anchor = seller or product
         plans.append(('课程衔接' if subjects else '产品适配',
@@ -85,7 +88,7 @@ def entity_aliases(name):
     name = (name or '').strip()
     if not name:
         return []
-    aliases = [name]
+    aliases = list(dict.fromkeys([name, *school_aliases(name)]))
     shortened = re.sub(r'(有限责任公司|股份有限公司|集团有限公司|有限公司|股份公司|集团公司|集团)$', '', name).strip()
     if len(shortened) >= 2:
         aliases.append(shortened)
