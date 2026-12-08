@@ -99,6 +99,11 @@ const PracticePage = () => {
   const [customerRow, setCustomerRow] = useState<CustomerRowRef | undefined>(initialRow)
   const [draftOrigin, setDraftOrigin] = useState<'table' | 'manual' | 'history'>(initialRow ? 'table' : 'manual')
   const [pickerOpen, setPickerOpen] = useState(false)
+  // 三个资料来源入口默认都不高亮，用户真正点过之后才标出当前使用的那一个；
+  // 从客户表进入时（initialRow 存在）默认就是内部客户表，直接高亮。
+  const [sourceTouched, setSourceTouched] = useState(Boolean(initialRow))
+  const activeSourceClass = 'rounded-lg border border-primary bg-blue-50 px-3 py-2 text-sm text-primary'
+  const idleSourceClass = 'rounded-lg border px-3 py-2 text-sm text-gray-700 hover:bg-gray-50'
   const loadRequest = useRef<AbortController | null>(null)
   const isFollowUp = previous?.customerContext?.training_mode === 'follow_up' || Boolean(previous?.customerContext?.follow_up || previous?.userContext?.follow_up || entryRow?.rowId)
   const { user } = useAuth()
@@ -391,9 +396,9 @@ const PracticePage = () => {
               <div className="mt-5 rounded-lg border p-3">
                 <h3 className="mb-2 text-sm font-semibold">客户资料来源</h3>
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" disabled={isStarting} onClick={() => setPickerOpen(true)} className="rounded-lg border px-3 py-2 text-sm text-primary">内部客户表</button>
-                  <button type="button" disabled={isStarting} onClick={() => { if (draftOrigin !== 'manual' || loadingRow) changeDraft({}, 'manual'); else setShowProfileHistory(false) }} className="rounded-lg border px-3 py-2 text-sm">外部填写</button>
-                  <button type="button" disabled={isStarting} onClick={() => setShowProfileHistory(value => !value)} aria-expanded={showProfileHistory} aria-controls="practice-profile-history" className="rounded-lg border px-3 py-2 text-sm">历史填写</button>
+                  <button type="button" disabled={isStarting} onClick={() => { setSourceTouched(true); setPickerOpen(true) }} className={sourceTouched && draftOrigin === 'table' ? activeSourceClass : idleSourceClass}>内部客户表</button>
+                  <button type="button" disabled={isStarting} onClick={() => { setSourceTouched(true); if (draftOrigin !== 'manual' || loadingRow) changeDraft({}, 'manual'); else setShowProfileHistory(false) }} className={sourceTouched && draftOrigin === 'manual' ? activeSourceClass : idleSourceClass}>外部填写</button>
+                  <button type="button" disabled={isStarting} onClick={() => setShowProfileHistory(value => !value)} aria-expanded={showProfileHistory} aria-controls="practice-profile-history" className={showProfileHistory ? activeSourceClass : idleSourceClass}>历史填写</button>
                 </div>
                 <p className="mt-2 text-xs text-gray-600">{draftOrigin === 'history' ? '当前使用历史填写快照' : draftOrigin === 'table' ? '当前使用内部客户表' : '当前为外部填写，可直接录入或粘贴招生沟通情况'}{customerRow?.tableName && ` · ${customerRow.tableName}`}</p>
                 <CustomerPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onPick={row => void loadRow(row)} />
