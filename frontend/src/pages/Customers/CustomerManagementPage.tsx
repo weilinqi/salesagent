@@ -3,6 +3,7 @@ import type { FormEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import customerTableApi from '../../api/customerTables'
 import FollowUpArchive from '../../components/business/customers/FollowUpArchive'
+import PendingReviewTable from '../../components/business/customers/PendingReviewTable'
 import type {
   CustomerColumn,
   CustomerRow,
@@ -163,6 +164,9 @@ export default function CustomerManagementPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [showFollowUpArchive, setShowFollowUpArchive] = useState(false)
+  const [showPendingReview, setShowPendingReview] = useState(false)
+  const pendingReviewRef = useRef<HTMLDivElement>(null)
+  const tableLoadGeneration = useRef(0)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const utilityRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map())
   const dataRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map())
@@ -190,6 +194,7 @@ export default function CustomerManagementPage() {
   }, [])
 
   const loadSelectedTable = useCallback(async () => {
+    const generation = ++tableLoadGeneration.current
     if (!selectedId) {
       setDetail(null)
       return
@@ -198,12 +203,14 @@ export default function CustomerManagementPage() {
     setError('')
     try {
       const data = await customerTableApi.getTable(selectedId, page, PAGE_SIZE, appliedSearch)
+      if (generation !== tableLoadGeneration.current) return
       setDetail(data)
     } catch (requestError: any) {
+      if (generation !== tableLoadGeneration.current) return
       setError(requestError?.response?.data?.detail || requestError?.message || '加载客户表格失败')
       setDetail(null)
     } finally {
-      setTableLoading(false)
+      if (generation === tableLoadGeneration.current) setTableLoading(false)
     }
   }, [selectedId, page, appliedSearch])
 
@@ -222,7 +229,13 @@ export default function CustomerManagementPage() {
 
   useEffect(() => {
     void loadSelectedTable()
+    return () => { tableLoadGeneration.current++ }
   }, [loadSelectedTable])
+
+  useEffect(() => { setShowPendingReview(false) }, [selectedId])
+  useEffect(() => {
+    if (showPendingReview) pendingReviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [showPendingReview])
 
   useEffect(() => {
     setSelectedRowIds(new Set())
@@ -241,7 +254,7 @@ export default function CustomerManagementPage() {
   const updateRowInState = (updated: CustomerRow) => {
     const previousRow = detail?.rows.find(row => row.id === updated.id)
     const columns = detail?.columns || []
-    const pendingDelta = visiblePendingItems(previousRow || updated, columns).length - visiblePendingItems(updated, columns).length
+    const pendingDelta = visiblePendingItems(updated, columns).length - visiblePendingItems(previousRow || updated, columns).length
     const nextUncertainCount = Math.max(0, (detail?.uncertain_count || 0) + pendingDelta)
     setDetail(current => current ? {
       ...current,
@@ -252,11 +265,19 @@ export default function CustomerManagementPage() {
       ? { ...table, uncertain_count: nextUncertainCount }
       : table))
   }
+
+  const handlePendingReviewChanged = (updated: CustomerTableDetail) => {
+    setDetail(current => current?.id === updated.id ? { ...current, uncertain_count: updated.uncertain_count } : current)
+    setTables(current => current.map(table => table.id === updated.id ? { ...table, uncertain_count: updated.uncertain_count } : table))
+    void loadSelectedTable()
+    void loadTableList()
+    if (updated.uncertain_count === 0) setNotice('待确认内容已全部处理，原表中的客户信息和顺序均已保留。')
+  }
   const handleUpload = async (file?: File) => {
     if (!file || uploading) return
     setUploading(true)
     setError('')
-    setNotice('AI 正在识别表头、数据类型和不确定内容，请稍候…')
+    setNotice('正在逐张读取全部工作表并识别表头；同名文件将补全已有数据，请稍候…')
     try {
       const imported = await customerTableApi.importTable(file)
       await loadTableList()
@@ -266,9 +287,9 @@ export default function CustomerManagementPage() {
       setAppliedSearch('')
       setSearchInput('')
       const derivedLabels = imported.columns.filter(column => column.derived_from).map(column => column.label)
-      setNotice(derivedLabels.length > 0
-        ? `已导入“${imported.name}”，共 ${imported.row_count} 条记录；已将重复字段“${derivedLabels.join('、')}”整理为独立列。`
-        : `已导入“${imported.name}”，共 ${imported.row_count} 条记录。`)
+      const importedTables = imported.imported_tables || [imported]
+      const total = importedTables.reduce((count, table) => count + table.row_count, 0)
+      setNotice(`已完整导入／同步 ${importedTables.length} 张工作表，共 ${total} 条记录。新增 ${imported.added_rows ?? imported.row_count} 条，补全 ${imported.filled_cells || 0} 个空白单元格；已有记录和手动修改已保留。${derivedLabels.length ? `重复字段“${derivedLabels.join('、')}”已整理为独立列。` : ''}`)
     } catch (requestError: any) {
       setNotice('')
       setError(requestError?.response?.data?.detail || requestError?.message || '上传或分析表格失败')
@@ -433,6 +454,7 @@ export default function CustomerManagementPage() {
   const handleDeriveRepeatedFields = async () => {
     if (!selectedId || derivingFields) return
     const existingKeys = new Set(detail?.columns.map(column => column.key) || [])
+    const previousPending = detail?.uncertain_count || 0
     setDerivingFields(true)
     setError('')
     try {
@@ -447,7 +469,9 @@ export default function CustomerManagementPage() {
       await loadTableList()
       setNotice(derivedLabels.length > 0
         ? `已识别并新增独立列：${derivedLabels.join('、')}。`
-        : '未发现达到自动分类条件的重复字段；只有多条记录中反复出现的“字段名：内容”才会新增列。')
+        : updated.uncertain_count < previousPending
+          ? `已归入已有列并修正重复提示，待确认内容减少 ${previousPending - updated.uncertain_count} 项。`
+          : '已检查整张表：重复字段达到 40% 且至少出现 3 条时会自动归列；已有列会直接复用，格式有问题的内容仍需确认。')
     } catch (requestError: any) {
       setError(requestError?.response?.data?.detail || requestError?.message || '整理重复字段失败')
     } finally {
@@ -600,7 +624,7 @@ export default function CustomerManagementPage() {
       observer.disconnect()
       window.removeEventListener('resize', syncRowHeights)
     }
-  }, [customRowHeights, detail?.rows, isSelectionMode])
+  }, [customRowHeights, detail?.rows, isSelectionMode, showPendingReview])
 
   const selectedSummary = tables.find(table => table.id === selectedId)
 
@@ -647,7 +671,7 @@ export default function CustomerManagementPage() {
 
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-6">
         {showFollowUpArchive ? (
-          <FollowUpArchive onBack={() => setShowFollowUpArchive(false)} />
+          <FollowUpArchive initialTableId={selectedId || ''} onBack={() => setShowFollowUpArchive(false)} />
         ) : (
           <>
         {notice && (
@@ -725,7 +749,7 @@ export default function CustomerManagementPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="text-lg font-semibold text-gray-900">{detail.name}</h2>
                         {detail.uncertain_count > 0 ? (
-                          <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900">
+                          <span className="inline-flex items-center gap-2 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900">
                             黄色待确认 {detail.uncertain_count} 项
                           </span>
                         ) : (
@@ -735,10 +759,10 @@ export default function CustomerManagementPage() {
                         )}
                       </div>
                       <p className="mt-1 text-xs text-gray-500">
-                        上次更新 {formatDate(detail.updated_at)} · 重复出现的“字段名：内容”可整理为独立列
+                        上次更新 {formatDate(detail.updated_at)} · 重复字段达到 40% 且至少出现 3 条时自动归列
                       </p>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    {!showPendingReview && <div className="flex flex-wrap gap-2">
                       <button type="button" onClick={() => { void handleAddRow() }} className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
                         新增记录
                       </button>
@@ -794,10 +818,10 @@ export default function CustomerManagementPage() {
                       <button type="button" onClick={() => { void handleDeleteTable() }} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50">
                         删除整张表
                       </button>
-                    </div>
+                    </div>}
                   </div>
 
-                  <form onSubmit={handleSearch} className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  {!showPendingReview && <form onSubmit={handleSearch} className="mt-4 flex flex-col gap-2 sm:flex-row">
                     <input
                       type="search"
                       value={searchInput}
@@ -817,9 +841,9 @@ export default function CustomerManagementPage() {
                         </button>
                       )}
                     </div>
-                  </form>
+                  </form>}
 
-                  {isSelectionMode && (
+                  {!showPendingReview && isSelectionMode && (
                     <div className="mt-4 flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between">
                       <span>批量删除模式：请勾选客户记录。当前已选 {selectedRowIds.size} 条。</span>
                       <button type="button" onClick={cancelBatchDelete} className="self-start font-semibold text-red-700 underline sm:self-auto">
@@ -829,6 +853,9 @@ export default function CustomerManagementPage() {
                   )}
                 </div>
 
+                {showPendingReview ? <div ref={pendingReviewRef} className="scroll-mt-4">
+                  <PendingReviewTable key={detail.id} tableId={detail.id} onClose={() => setShowPendingReview(false)} onChanged={handlePendingReviewChanged} />
+                </div> : <>
                 <div className={`relative ${tableLoading ? 'opacity-60' : ''}`}>
                   {tableLoading && (
                     <div className="absolute inset-0 z-40 flex items-center justify-center bg-white/50">
@@ -932,7 +959,12 @@ export default function CustomerManagementPage() {
                                 />
                               </th>
                             ))}
-                            <th aria-label="待确认内容" title="需要人工确认的内容" className="border-b border-r border-amber-300 bg-amber-100 px-3 py-2 text-left text-xs font-semibold text-amber-900">待确认内容</th>
+                            <th aria-label="待确认内容" title="需要人工确认的内容" className="border-b border-r border-amber-300 bg-amber-100 px-3 py-2 text-left text-xs font-semibold text-amber-900">
+                              <div className="flex w-full items-center justify-between gap-4">
+                                <span className="whitespace-nowrap">待确认内容</span>
+                                {detail.uncertain_count > 0 && <button type="button" aria-label="定位待确认内容" onClick={() => setShowPendingReview(true)} className="shrink-0 rounded border border-black bg-white px-3 py-1 text-amber-950 hover:bg-amber-50">定位</button>}
+                              </div>
+                            </th>
                             <th className="border-b border-gray-200 px-3 py-2 text-center text-xs font-semibold text-gray-500">操作</th>
                           </tr>
                         </thead>
@@ -1018,6 +1050,7 @@ export default function CustomerManagementPage() {
                     </button>
                   </div>
                 </div>
+                </>}
               </section>
             )}
           </>

@@ -101,7 +101,7 @@ class SpinPracticeFlowTests(unittest.TestCase):
             public = self.client.post("/api/v1/practice/preparation/background", json={
                 "public_only": True, "product": p["product"], "grade": p["grade"], "subject": p["subject"],
                 "target": p["customer_name"], "needs": p["history_summary"]}).json()
-        research.assert_awaited_once_with("", p["product"], "数学", "初二", "full", "", "", "", "", admissions=True)
+        research.assert_awaited_once_with("", p["product"], "数学", "初二", "full", "", "", "", "", school="", admissions=True)
         topics_url = "/api/v1/practice/preparation/topics"
         self.assertEqual(self.client.post(topics_url, json={"profile": {**p, "grade": "高三"},
                                                            "background": public}).status_code, 422)

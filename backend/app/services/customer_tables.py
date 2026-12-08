@@ -12,7 +12,7 @@ import io
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -75,6 +75,7 @@ class ParsedTable:
     headers: list[str]
     data_rows: list[list[str]]
     original_rows: list[list[str]]
+    source_row_numbers: list[int] = field(default_factory=list)
 
 
 def normalize_text(value: Any) -> str:
@@ -137,6 +138,10 @@ def _header_score(rows: list[list[str]], index: int) -> float:
     row = rows[index]
     values = [value.strip() for value in row if value.strip()]
     if len(values) < 2:
+        single_headers = {'客户名称', '客户姓名', '客户名', '姓名', '联系人', '客户', '电话', '手机号',
+                          '客户电话', '联系电话', '邮箱', '日期', '编号', '备注', '需求', '客户需求', '客户等级', '学科'}
+        if len(values) == 1 and values[0] in single_headers and any(any(item) for item in rows[index + 1:index + 4]):
+            return 6.0
         return -100.0
     if any(_looks_like_strong_value(value) for value in values):
         return -50.0
@@ -203,6 +208,11 @@ def _numeric_value(value: str) -> Optional[float]:
 
 def _header_type(header: str) -> Optional[str]:
     text = header.lower()
+    # Account names may contain phone-like digits, but remain text identifiers.
+    # The field's explicit meaning must win over the sampled cell contents.
+    if (any(word in text for word in ("昵称", "用户名", "账号", "帐号", "微信号", "工号"))
+            and not any(word in text for word in ("日期", "时间", "金额", "数量", "次数", "状态", "比例"))):
+        return "text"
     if any(word in text for word in ("电话", "手机", "联系方式")):
         return "phone"
     if "邮箱" in text or "email" in text or "e-mail" in text:
@@ -480,14 +490,15 @@ def find_repeated_uncertain_field_candidates(
     same conservative rule applies: three rows and 40% of rows containing a
     pending item.
     """
-    existing_columns = {
-        _normalized_field_name(str(column.get("source_header") or column.get("label") or "")): column
-        for column in columns
-        if _normalized_field_name(str(column.get("source_header") or column.get("label") or ""))
-    }
+    existing_columns: dict[str, list[dict[str, Any]]] = {}
+    for column in columns:
+        names = {_normalized_field_name(str(name or "")) for name in (column.get("source_header"), column.get("label"))}
+        for normalized in names:
+            if normalized:
+                existing_columns.setdefault(normalized, []).append(column)
     buckets: dict[str, dict[str, Any]] = {}
     eligible_rows = 0
-    ignored_labels = {"未确认内容", "内容"}
+    ignored_labels = {"未确认内容", "内容", "文本", "备用信息"}
 
     for row_index, uncertain_items in enumerate(row_uncertainties):
         has_pending_item = False
@@ -503,6 +514,15 @@ def find_repeated_uncertain_field_candidates(
             normalized = _normalized_field_name(label)
             if not normalized or label in ignored_labels:
                 continue
+            targets = existing_columns.get(normalized, [])
+            # A card already attached to its own column is a validation issue,
+            # not a missing field. Never auto-confirm invalid phone/date data.
+            if any(str(target.get("key")) == str(item.get("column_key")) for target in targets):
+                continue
+            # Repeated original headers can intentionally represent different
+            # columns. Do not choose one arbitrarily and mix their information.
+            if len(targets) > 1:
+                continue
             if normalized in seen_in_row:
                 continue
             seen_in_row.add(normalized)
@@ -510,7 +530,7 @@ def find_repeated_uncertain_field_candidates(
                 "label": label,
                 "values": [""] * len(row_uncertainties),
                 "count": 0,
-                "target_column_key": str((existing_columns.get(normalized) or {}).get("key") or ""),
+                "target_column_key": str(targets[0].get("key") or "") if targets else "",
             })
             bucket["values"][row_index] = value
             bucket["count"] += 1
@@ -746,38 +766,60 @@ def _read_csv(contents: bytes, filename: str) -> ParsedTable:
     return _build_parsed_table(rows, filename, title, header_row, "")
 
 
-def _read_xlsx(contents: bytes, filename: str) -> ParsedTable:
+def _read_xlsx_sheets(contents: bytes, filename: str) -> list[ParsedTable]:
     try:
         from openpyxl import load_workbook
-        workbook = load_workbook(io.BytesIO(contents), data_only=True)
+        workbook = load_workbook(io.BytesIO(contents), data_only=False)
+        cached = load_workbook(io.BytesIO(contents), data_only=True)
     except Exception as exc:
         raise CustomerTableError("Excel 文件无法读取，请确认文件未损坏") from exc
-    best: Optional[ParsedTable] = None
-    best_score = -1.0
+    tables: list[ParsedTable] = []
     try:
         for sheet in workbook.worksheets:
             rows: list[list[str]] = []
-            for row in sheet.iter_rows(values_only=True):
-                rows.append([normalize_text(cell) for cell in row])
-                if len(rows) > MAX_DATA_ROWS + 30:
-                    break
-            if not rows:
+            originals: list[list[str]] = []
+            for row in sheet.iter_rows():
+                originals.append([normalize_text(cell.value) for cell in row])
+                rows.append([normalize_text(cached[sheet.title].cell(cell.row, cell.column).value
+                                           if cell.data_type == 'f' and cached[sheet.title].cell(cell.row, cell.column).value is not None
+                                           else cell.value) for cell in row])
+            if not any(any(row) for row in rows):
                 continue
             header_row = _detect_header(rows)
-            score = _header_score(rows, header_row) if header_row is not None else max(_row_nonempty(row) for row in rows[:3]) / 2
-            if score > best_score:
-                best_score = score
-                title = _nearest_title(rows, header_row, filename)
-                best = _build_parsed_table(rows, filename, title, header_row, sheet.title)
-        if best is None:
+            # A vertically merged value belongs to every data row it spans.
+            # Horizontal merged notes stay in their original cell.
+            for merged in sheet.merged_cells.ranges:
+                if merged.min_col != merged.max_col or merged.min_row == merged.max_row:
+                    continue
+                if header_row is not None and merged.min_row <= header_row + 1:
+                    continue
+                value = rows[merged.min_row - 1][merged.min_col - 1]
+                original = originals[merged.min_row - 1][merged.min_col - 1]
+                for row_number in range(merged.min_row, merged.max_row + 1):
+                    rows[row_number - 1][merged.min_col - 1] = value
+                    originals[row_number - 1][merged.min_col - 1] = original
+            start = header_row + 1 if header_row is not None else 0
+            if not any(any(row) for row in rows[start:]):
+                continue
+            title = _nearest_title(rows, header_row, filename)
+            if title == Path(filename).stem:
+                title = sheet.title
+            tables.append(_build_parsed_table(rows, filename, title, header_row, sheet.title, originals))
+        if not tables:
             raise CustomerTableError("文件中没有可读取的数据表")
-        return best
+        return tables
     finally:
         workbook.close()
+        cached.close()
+
+
+def _read_xlsx(contents: bytes, filename: str) -> ParsedTable:
+    return _read_xlsx_sheets(contents, filename)[0]
 
 
 def _build_parsed_table(
-    rows: list[list[str]], filename: str, title: str, header_row: Optional[int], sheet_name: Optional[str] = None
+    rows: list[list[str]], filename: str, title: str, header_row: Optional[int], sheet_name: Optional[str] = None,
+    original_values: Optional[list[list[str]]] = None,
 ) -> ParsedTable:
     if not rows:
         raise CustomerTableError("表格为空")
@@ -791,15 +833,20 @@ def _build_parsed_table(
         data_rows = rows
         original_rows = rows
     cleaned_rows: list[list[str]] = []
-    for row in data_rows:
+    cleaned_originals: list[list[str]] = []
+    source_row_numbers: list[int] = []
+    start = header_row + 1 if header_row is not None else 0
+    for offset, row in enumerate(data_rows):
         if not any(value.strip() for value in row):
             continue
-        cleaned_rows.append([normalize_text(value) for value in row][:MAX_COLUMNS])
-        if len(cleaned_rows) >= MAX_DATA_ROWS:
-            break
+        cleaned_rows.append([normalize_text(value) for value in row])
+        source_row_numbers.append(start + offset + 1)
+        cleaned_originals.append(list((original_values or rows)[start + offset]))
+        if len(cleaned_rows) > MAX_DATA_ROWS:
+            raise CustomerTableError(f"工作表“{sheet_name or title}”超过 {MAX_DATA_ROWS} 条数据，请拆分后导入；未截断保存。")
     if not cleaned_rows:
         raise CustomerTableError("表格里没有数据行")
-    max_width = min(MAX_COLUMNS, max([len(headers)] + [len(row) for row in cleaned_rows]))
+    max_width = max([len(headers)] + [len(row) for row in cleaned_rows])
     padded_headers = list(headers[:max_width]) + [""] * max(0, max_width - len(headers))
     # Excel often reports extra formatted columns. Keep every labelled column,
     # plus any column with a value, but discard trailing columns that are empty
@@ -817,7 +864,10 @@ def _build_parsed_table(
     # A formatted spreadsheet may contain many unused trailing columns. Keep a
     # small pair of clearly-labelled reserve columns for later entry, but avoid
     # importing every blank formatting column as a meaningless field.
-    active_indices = sorted(populated_indices + empty_indices[:MAX_EMPTY_COLUMNS_TO_PRESERVE])
+    reserve_count = min(MAX_EMPTY_COLUMNS_TO_PRESERVE, max(0, MAX_COLUMNS - len(populated_indices)))
+    active_indices = sorted(populated_indices + empty_indices[:reserve_count])
+    if len(active_indices) > MAX_COLUMNS:
+        raise CustomerTableError(f"工作表“{sheet_name or title}”超过 {MAX_COLUMNS} 个有效列，请拆分后导入；未截断保存。")
     if not active_indices:
         raise CustomerTableError("表格里没有可识别的列")
     truncated_headers = [padded_headers[index] for index in active_indices]
@@ -831,24 +881,77 @@ def _build_parsed_table(
         header_row=header_row + 1 if header_row is not None else None,
         headers=truncated_headers,
         data_rows=cleaned_rows,
-        original_rows=[list(row) for row in cleaned_rows],
+        original_rows=[[normalize_text(row[index]) if index < len(row) else "" for index in active_indices] for row in cleaned_originals],
+        source_row_numbers=source_row_numbers,
     )
 
 
 def parse_uploaded_table(filename: str, contents: bytes) -> ParsedTable:
+    return parse_uploaded_tables(filename, contents)[0]
+
+
+def parse_uploaded_tables(filename: str, contents: bytes) -> list[ParsedTable]:
     if len(contents) > MAX_UPLOAD_BYTES:
         raise CustomerTableError("文件不能超过 10 MB")
     suffix = Path(filename).suffix.lower()
     if suffix == ".csv":
-        return _read_csv(contents, filename)
+        return [_read_csv(contents, filename)]
     if suffix in (".xlsx", ".xlsm"):
-        return _read_xlsx(contents, filename)
+        return _read_xlsx_sheets(contents, filename)
     if suffix == ".xls":
         raise CustomerTableError("暂不支持旧版 .xls，请另存为 .xlsx 后上传")
     raise CustomerTableError("只支持 .xlsx、.xlsm 和 .csv 文件")
 
 
+def _parenthetical_parts(value: str):
+    text = value.replace('（', '(').replace('）', ')')
+    depth, outside, notes, current = 0, [], [], []
+    for char in text:
+        if char == '(':
+            if depth:
+                current.append(char)
+            depth += 1
+        elif char == ')':
+            if not depth:
+                return value, [], '括号备注不完整，请检查括号是否配对'
+            depth -= 1
+            if depth:
+                current.append(char)
+            else:
+                notes.append(''.join(current).strip())
+                current = []
+        elif depth:
+            current.append(char)
+        else:
+            outside.append(char)
+    if depth:
+        return value, [], '括号备注不完整，请检查括号是否配对'
+    return ''.join(outside).strip(), notes, None
+
+
+def _reasonable_note(note: str) -> bool:
+    if not note or len(note) > 160 or re.search(r'(.)\1{3,}|[?？]|待核实|待确认|需核实|不确定|疑似|不详|未知|看不清|无法辨认|乱码|暂不确认', note):
+        return False
+    if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]|[\u3400-\u9fff][A-Za-z]{4,}', note):
+        return False
+    return bool(re.search(r'[\u3400-\u9fff]{2,}', note) or note in {'元', '人', '次', '月', '年'}
+                or re.fullmatch(r'[A-Za-z]+(?:[ -][A-Za-z]+){1,10}', note)
+                or _parse_date(note) is not None or PHONE_RE.fullmatch(note))
+
+
 def _cell_issue(column: dict[str, Any], value: str) -> Optional[str]:
+    if any(char in value for char in '()（）'):
+        base, notes, error = _parenthetical_parts(value)
+        if error:
+            return error
+        if notes:
+            if not all(_reasonable_note(note) for note in notes):
+                return '括号备注表述不清或含待核实内容，请核对原文'
+            # Keep the complete source value. Only validation uses the core;
+            # a stand-alone ordinary note is not forced into a phone/date.
+            if not base:
+                return None
+            value = base
     semantic_type = column.get("semantic_type", "text")
     if semantic_type == "phone" and not PHONE_RE.search(value):
         return "该值不符合已识别列的电话格式"
@@ -861,6 +964,12 @@ def _cell_issue(column: dict[str, Any], value: str) -> Optional[str]:
     return None
 
 
+def _is_generated_review_reason(reason: str) -> bool:
+    return reason == "AI 对该列含义的置信度较低，需要人工确认" or reason.startswith((
+        "该值无法按已识别列", "该值不符合已识别列",
+    ))
+
+
 def is_uncertainty_actionable(
     column: Optional[dict[str, Any]], cells: dict[str, str], item: dict[str, Any]
 ) -> bool:
@@ -868,14 +977,19 @@ def is_uncertainty_actionable(
     if column is None:
         return True
     reason = str(item.get("reason") or "")
-    generated_reason = reason == "AI 对该列含义的置信度较低，需要人工确认" or reason.startswith("该值无法按已识别列")
+    generated_reason = _is_generated_review_reason(reason)
     if not generated_reason:
         return True
     key = str(item.get("column_key") or "")
     value = normalize_text(cells.get(key, ""))
     if not value:
         return False
-    return bool(_cell_issue(column, value)) or float(column.get("confidence") or 0) < 0.65
+    issue = _cell_issue(column, value)
+    if not issue and any(char in value for char in '()（）'):
+        _, notes, error = _parenthetical_parts(value)
+        if notes and not error and all(_reasonable_note(note) for note in notes):
+            return False
+    return bool(issue) or float(column.get("confidence") or 0) < 0.65
 
 
 def refresh_existing_table_schema(
@@ -897,6 +1011,15 @@ def refresh_existing_table_schema(
         if source_header and not refreshed.get("is_extra"):
             values = [normalize_text(cells.get(str(refreshed.get("key")), "")) for cells in row_cells]
             semantic_type, confidence = infer_column_type(source_header, values)
+            if _header_type(source_header) is None:
+                # An unfamiliar but explicit header is still a real column.
+                # Validate a guessed restricted type against ALL stored rows,
+                # rather than repeating a model/sample mistake on every cell.
+                candidate_type = semantic_type if confidence >= 0.65 else refreshed.get("semantic_type", "text")
+                nonempty = [value for value in values if value]
+                invalid = sum(bool(_cell_issue({"semantic_type": candidate_type}, value)) for value in nonempty)
+                if nonempty and invalid / len(nonempty) >= MIN_REPEATED_FIELD_COVERAGE:
+                    semantic_type, confidence = "text", 0.8
             if confidence >= 0.65:
                 refreshed["semantic_type"] = semantic_type
                 refreshed["confidence"] = round(confidence, 3)
@@ -911,7 +1034,7 @@ def refresh_existing_table_schema(
             column_key = str(item.get("column_key") or "")
             column = columns_by_key.get(column_key)
             reason = str(item.get("reason") or "")
-            generated_reason = reason == "AI 对该列含义的置信度较低，需要人工确认" or reason.startswith("该值无法按已识别列")
+            generated_reason = _is_generated_review_reason(reason)
             if column and generated_reason:
                 value = normalize_text(cells.get(column_key, ""))
                 issue = _cell_issue(column, value) if value else None
@@ -965,7 +1088,19 @@ async def analyze_table(
     template_columns: Optional[list[dict[str, Any]]] = None,
     use_ai: bool = True,
 ) -> dict[str, Any]:
-    parsed = parse_uploaded_table(filename, contents)
+    return await _analyze_parsed_table(parse_uploaded_table(filename, contents), filename, template_columns, use_ai)
+
+
+async def analyze_tables(filename: str, contents: bytes, template_columns=None, use_ai: bool = True) -> list[dict[str, Any]]:
+    parsed_tables = parse_uploaded_tables(filename, contents)
+    semaphore = asyncio.Semaphore(2)
+    async def analyze_one(parsed):
+        async with semaphore:
+            return await _analyze_parsed_table(parsed, filename, template_columns, use_ai)
+    return await asyncio.gather(*(analyze_one(parsed) for parsed in parsed_tables))
+
+
+async def _analyze_parsed_table(parsed: ParsedTable, filename: str, template_columns, use_ai: bool) -> dict[str, Any]:
     columns = _build_columns(parsed.headers, parsed.data_rows)
     columns, data_rows, original_rows = _expand_embedded_columns(
         columns, parsed.data_rows, parsed.original_rows
@@ -979,6 +1114,15 @@ async def analyze_table(
         columns = await _refine_with_llm(columns, data_rows, parsed.title, parsed.sheet_name)
         _apply_template(columns, template_columns)
     rows = _build_row_records(columns, data_rows, original_rows)
+    # Apply explicit header meanings after both the model and prior templates,
+    # so a mistaken old type cannot create hundreds of false review cards.
+    columns, uncertainties = refresh_existing_table_schema(
+        columns, [row["cells"] for row in rows], [row["uncertain"] for row in rows],
+    )
+    for row, uncertain in zip(rows, uncertainties):
+        row["uncertain"] = uncertain
+    for row, source_row in zip(rows, parsed.source_row_numbers):
+        row['original_cells']['__source_row__'] = str(source_row)
     return {
         "name": parsed.title,
         "source_filename": filename,

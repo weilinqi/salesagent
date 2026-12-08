@@ -1316,11 +1316,11 @@ async def prepare_background(body: BackgroundRequest):
     result = await research(
         body.organization.strip(), body.product.strip(), needs.strip(), target.strip(),
         body.training_mode, body.price_brand_a.strip(), body.price_brand_b.strip(),
-        body.price_brand_c.strip(), body.price_comparison_aspect.strip(), admissions=body.public_only,
+        body.price_brand_c.strip(), body.price_comparison_aspect.strip(), school=body.school.strip(), admissions=body.public_only,
     )
     if body.public_only:
         result["search_key"] = public_search_key(body.organization, body.product, body.subject, body.grade,
-            body.training_mode, body.price_brand_a, body.price_brand_b, body.price_brand_c, body.price_comparison_aspect)
+            body.training_mode, body.price_brand_a, body.price_brand_b, body.price_brand_c, body.price_comparison_aspect, body.school)
     return result
 
 
@@ -1331,6 +1331,8 @@ async def preview_customer(body: PreparationRequest):
     for key, value in extract_explicit_information(body.message).items():
         if key in values and not values[key]:
             values[key] = value
+    if body.training_mode != 'follow_up':
+        values['school'] = ''
     return {"profile": PreparationProfile(**values).model_dump()}
 
 
