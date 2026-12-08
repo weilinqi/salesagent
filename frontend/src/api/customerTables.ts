@@ -47,9 +47,17 @@ export interface CustomerTableDetail extends CustomerTableSummary {
   page_size: number
 }
 
+
+export interface CustomerTableImportResult extends CustomerTableDetail {
+  imported_tables: CustomerTableSummary[]
+  added_rows: number
+  filled_cells: number
+  synced_tables: number
+}
 export interface RowUpdatePayload {
   cells?: Record<string, string>
   confirm_keys?: string[]
+  confirm_items?: Pick<UncertainItem, 'column_key' | 'label' | 'value'>[]
   confirm_all?: boolean
 }
 
@@ -82,6 +90,7 @@ export interface FollowUpArchiveResponse {
   page: number
   page_size: number
   available_grades: string[]
+  available_tables: CustomerTableSummary[]
 }
 
 const api = {
@@ -90,7 +99,7 @@ const api = {
     return response.data
   },
 
-  async importTable(file: File): Promise<CustomerTableDetail> {
+  async importTable(file: File): Promise<CustomerTableImportResult> {
     const form = new FormData()
     form.append('file', file)
     const response = await axios.post(`${API_BASE}/import`, form)
@@ -98,6 +107,7 @@ const api = {
   },
 
   async getFollowUpArchives(params: {
+    tableId?: string
     keyword?: string
     grade?: string
     archiveStatus?: 'all' | 'practiced' | 'unpracticed'
@@ -108,6 +118,7 @@ const api = {
   } = {}): Promise<FollowUpArchiveResponse> {
     const response = await axios.get(`${API_BASE}/follow-up-archives`, {
       params: {
+        table_id: params.tableId || undefined,
         keyword: params.keyword || '',
         grade: params.grade || '',
         archive_status: params.archiveStatus || 'all',
@@ -146,9 +157,10 @@ const api = {
     page = 1,
     pageSize = 50,
     search = '',
+    pendingOnly = false,
   ): Promise<CustomerTableDetail> {
     const response = await axios.get(`${API_BASE}/${tableId}`, {
-      params: { page, page_size: pageSize, search },
+      params: { page, page_size: pageSize, search, pending_only: pendingOnly },
     })
     return response.data
   },

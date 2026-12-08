@@ -14,11 +14,14 @@ from app.models.user import User
 from app.services.llm import get_minimax_service
 from app.services.sales_participants import customer_name_from_columns, is_salesperson_column as _seller_column
 
+from app.services.school_context import extract_school
+
 router = APIRouter(prefix="/follow-ups", tags=["回访与跟进"])
 
 
 class FollowUpProfile(BaseModel):
     customer_name: str = ""
+    school: str = ""
     identity: str = ""
     product: str = ""
     history_summary: str = ""
@@ -55,6 +58,7 @@ def _cell(columns: list[dict], cells: dict, labels: tuple[str, ...]) -> str:
 def _fallback(columns: list[dict], cells: dict, description: str) -> FollowUpProfile:
     parent = _cell(columns, cells, ("家长信息", "家长", "学生家长"))
     name = customer_name_from_columns(columns, cells)
+    school = _cell(columns, cells, ("学校", "客户学校", "就读学校", "所在学校", "学生学校", "孩子学校")) or extract_school(description)
     # Keep explicit customer names authoritative even during free-text editing.
     match = re.search(r"(?:^|[\n；;，,])\s*(?:客户名称|客户姓名|客户名|家长姓名)\s*[:：]\s*([^\n；;，,]+)", description)
     if not name and match:
@@ -77,7 +81,7 @@ def _fallback(columns: list[dict], cells: dict, description: str) -> FollowUpPro
     ) if value)
     if not progress and history_values:
         progress = history_values[-1][-300:]
-    return FollowUpProfile(customer_name=name, identity=identity, product=product,
+    return FollowUpProfile(customer_name=name, school=school, identity=identity, product=product,
                            history_summary=history, current_progress=progress,
                            expectation=_cell(columns, cells, ("回访预期", "回访目标", "下次跟进", "下一步")) or
                            ("确认客户目前的课程需求与下一步安排" if parent else ""))
@@ -168,7 +172,7 @@ async def organize_follow_up(
     try:
         service = get_minimax_service()
         if service.api_key:
-            prompt = """将这条客户记录整理成可编辑的回访对练档案，只输出 JSON，字段为 customer_name、identity、product、history_summary、current_progress、expectation。客户名称、客户姓名、家长信息才是 AI 要扮演的客户；接待人、使用者、员工、销售、顾问、跟进人均是推销方，绝不能作为 customer_name 或 identity。历史记录可能由销售员视角书写，只提取客户事实，不把“妈妈您好”“本次想回访”等销售台词当作客户说的话。结合年级、薄弱学科和沟通记录，概括客户身份及可推销的教育课程；没有证据时只写课程方向，不写具体机构、品牌或班型。历史沟通摘要应综合多次记录，区分客户真实表态与销售建议话术。当前进度以最后一次实际沟通为准，客户等级 A/B 不是进度；回访预期应针对最新情况提出合理的本次沟通目标。允许概括，不必逐字复制，但不得编造已成交、已试听等事实。\n\n""" + source_text
+            prompt = """将这条客户记录整理成可编辑的回访对练档案，只输出 JSON，字段为 customer_name、school、identity、product、history_summary、current_progress、expectation。school 是客户或客户子女的就读学校；学校列属于客户学校，可保留学校简称，不得填入销售员所在机构或推销课程品牌。客户名称、客户姓名、家长信息才是 AI 要扮演的客户；接待人、使用者、员工、销售、顾问、跟进人均是推销方，绝不能作为 customer_name 或 identity。历史记录可能由销售员视角书写，只提取客户事实，不把“妈妈您好”“本次想回访”等销售台词当作客户说的话。结合年级、薄弱学科和沟通记录，概括客户身份及可推销的教育课程；没有证据时只写课程方向，不写具体机构、品牌或班型。历史沟通摘要应综合多次记录，区分客户真实表态与销售建议话术。当前进度以最后一次实际沟通为准，客户等级 A/B 不是进度；回访预期应针对最新情况提出合理的本次沟通目标。允许概括，不必逐字复制，但不得编造已成交、已试听等事实。\n\n""" + source_text
             if unconfirmed_keys:
                 unconfirmed_labels = [str(item.get("label") or item.get("key")) for item in columns if item.get("key") in unconfirmed_keys]
                 prompt += "\n\n以下字段尚未人工确认：" + "、".join(unconfirmed_labels) + "。它们可作为暂定线索，但不要写成确定事实。"
@@ -193,6 +197,7 @@ async def organize_follow_up(
                     extracted_identity = ""
                 profile = FollowUpProfile(
                     customer_name=fallback.customer_name or ("" if organized.customer_name in seller_names else _supported_value(organized.customer_name, customer_evidence)),
+                    school=fallback.school or _supported_value(organized.school, customer_evidence),
                     identity=fallback.identity or extracted_identity,
                     product=explicit_product or _supported_course(organized.product, subject, customer_evidence) or fallback.product,
                     history_summary=organized.history_summary or fallback.history_summary,

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, HttpUrl
 from app.services.preparation import PreparationProfile, LABELS, lookup_overview
 from app.services.search import search_via_mcp, SearchUnavailable
 from app.services.research_digest import identify_roles, make_plans, summarize, entity_matches, entity_aliases
+from app.services.school_context import is_school, school_search_name, school_result_matches, resolve_school_name
 
 class MaterialSource(BaseModel):
     title: str = Field(max_length=300)
@@ -45,13 +46,14 @@ class MaterialRequest(BaseModel):
     background: MaterialBackground
     training_mode: Literal['full', 'rejection', 'price_objection', 'follow_up'] = 'full'
 
-def search_key(organization, product, needs, target):
-    return '\n'.join(x.strip() for x in (organization, product, needs, target))
+def search_key(organization, product, needs, target, school=''):
+    values = (organization, product, needs, target, school) if school else (organization, product, needs, target)
+    return '\n'.join(x.strip() for x in values)
 
 
-def public_search_key(organization, product, subject, grade, mode, brand_a, brand_b, brand_c, aspect):
+def public_search_key(organization, product, subject, grade, mode, brand_a, brand_b, brand_c, aspect, school=''):
     return "public:" + json.dumps([value.strip() for value in
-        (organization, product, subject, grade, mode, brand_a, brand_b, brand_c, aspect)], ensure_ascii=False)
+        ((organization, product, subject, grade, mode, brand_a, brand_b, brand_c, aspect, school) if school else (organization, product, subject, grade, mode, brand_a, brand_b, brand_c, aspect))], ensure_ascii=False)
 
 
 def background_matches(body: MaterialRequest):
@@ -59,10 +61,10 @@ def background_matches(body: MaterialRequest):
     if background.search_key.startswith("public:"):
         return background.search_key == public_search_key(
             p.organization, p.product, p.subject, p.grade, body.training_mode,
-            p.price_brand_a, p.price_brand_b, p.price_brand_c, p.price_comparison_aspect)
+            p.price_brand_a, p.price_brand_b, p.price_brand_c, p.price_comparison_aspect, p.school)
     if not background.search_key:
         return background == MaterialBackground()
-    return background.search_key == search_key(p.organization, p.product, p.needs, p.target)
+    return background.search_key == search_key(p.organization, p.product, p.needs, p.target, p.school)
 
 
 PRICE_PATTERN = re.compile(r'(?:¥|￥)\s*\d+(?:\.\d+)?(?:\s*元)?|\d+(?:\.\d+)?\s*(?:万元|元\s*/\s*(?:课时|小时|年|学期|期|月)|元|万)')
@@ -159,7 +161,9 @@ def queries(organization, product, needs, target):
     return plans
 
 async def research(organization='', product='', needs='', target='', training_mode='full',
-                   price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect='', *, admissions=False):
+                   price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect='', school='', *, admissions=False):
+    supplied_organization = organization
+    organization = school.strip() or organization
     price_aspect = price_comparison_aspect or '价格'
     if training_mode == 'price_objection':
         roles = {
@@ -177,7 +181,7 @@ async def research(organization='', product='', needs='', target='', training_mo
             ('C品牌价格资料', price_brand_c),
         )
         if organization:
-            for alias in entity_aliases(organization)[:3]:
+            for alias in list(dict.fromkeys([school_search_name(organization), *entity_aliases(organization)]))[:3]:
                 price_plans.append(('机构背景', f'"{alias}" 官网 学校简介 办学 教学', organization, []))
             price_plans.append(('机构背景', f'{organization} 公众号 学校新闻 校园 动态', organization, []))
         for label, brand in brands:
@@ -198,7 +202,15 @@ async def research(organization='', product='', needs='', target='', training_mo
             roles = dict(customer=organization, seller='', product=product, need=needs, target=target, subject=needs)
         else:
             roles = await identify_roles(organization, product, needs, target)
+        if school:
+            roles['customer'] = school.strip()
         plans = make_plans(roles)
+    education_customer = bool(school) or is_school(roles.get('customer')) or any(term in product + target for term in ('课程', '教培', '学生', '家长', '辅导', '年级'))
+    resolved_school = roles.get('customer') or ''
+    if education_customer and resolved_school:
+        resolved_school = await resolve_school_name(resolved_school, search_via_mcp)
+        plans = [(topic, query.replace(f'"{anchor}"', f'"{resolved_school}"') if anchor == roles.get('customer') else query, anchor, subjects)
+                 for topic, query, anchor, subjects in plans]
     async def search(plan):
         try:
             return await asyncio.wait_for(search_via_mcp(plan[1], 10), 12)
@@ -215,7 +227,7 @@ async def research(organization='', product='', needs='', target='', training_mo
         background_rows = [row for plan, rows in zip(plans, outcomes)
                            if plan[0] == '机构背景' and isinstance(rows, list)
                            for row in rows]
-        overview = await lookup_overview(customer, background_rows)
+        overview = await lookup_overview(resolved_school if education_customer else customer, background_rows, school_context=education_customer)
     sources, gaps, seen = [], [], set()
     grades = set(re.findall(r'高[一二三]|初[一二三]|[一二三四五六]年级', target + needs))
     for plan, rows in zip(plans, outcomes):
@@ -224,6 +236,9 @@ async def research(organization='', product='', needs='', target='', training_mo
             if not isinstance(row, dict): continue
             title, summary = str(row.get('title','')), str(row.get('snippet',''))
             corpus = title + ' ' + summary
+            school_plan = education_customer and plan[2] == roles.get('customer')
+            if school_plan and not school_result_matches(resolved_school, corpus):
+                continue
             if plan[0] == '通用课程参考' and not any(t in corpus for t in ('课程标准', '教学大纲', '学习目标', '教育部', '教育委员会')): continue
             if plan[0] == '机构背景' and not any(t in corpus for t in (
                 '简介', '概况', '成立', '主营', '培养', '示范', '重点', '办学', '校史', '招生', '发展',
@@ -233,7 +248,7 @@ async def research(organization='', product='', needs='', target='', training_mo
             parts = urlsplit(url) if isinstance(url, str) else None
             if not parts or parts.scheme not in ('https','http') or not parts.hostname or not summary: continue
             # Exact supplied entity/product name; never accept a partial same-name match.
-            if plan[2] and not entity_matches(plan[2], corpus): continue
+            if plan[2] and not school_plan and not entity_matches(plan[2], corpus): continue
             if plan[3] and not any(s in corpus for s in plan[3]): continue
             row_grades = set(re.findall(r'高[一二三]|初[一二三]|[一二三四五六]年级', corpus))
             if plan[0] not in ('产品资料', '课程衔接', '产品适配', '机构背景') and grades and row_grades and not grades.intersection(row_grades): continue
@@ -283,7 +298,7 @@ async def research(organization='', product='', needs='', target='', training_mo
                 ('年级' if admissions else '对象身份', target), ('学科' if admissions else '需求与场景', needs))
                 if value and value.strip()) +
             '。以上仅为使用者填写内容，不代表已核实的机构事实。'),
-        checked_at=datetime.now(timezone.utc).isoformat(), search_key=search_key(organization,product,needs,target),
+        checked_at=datetime.now(timezone.utc).isoformat(), search_key=search_key(supplied_organization,product,needs,target,school),
         price_comparison=price_comparison,
         notice='围绕客户机构、产品和需求整合，最多5个方面；依据公开检索摘要，未逐篇核实原文。各条保留出处，适用范围及最新安排请以原文为准。')
 

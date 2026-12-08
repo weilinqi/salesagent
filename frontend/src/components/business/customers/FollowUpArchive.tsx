@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import customerTableApi from '../../../api/customerTables'
-import type { FollowUpArchiveItem, FollowUpArchiveResponse } from '../../../api/customerTables'
+import type { CustomerTableSummary, FollowUpArchiveItem, FollowUpArchiveResponse } from '../../../api/customerTables'
 
 function dateLabel(value?: string | null) {
   if (!value) return '暂无回访记录'
@@ -56,7 +56,8 @@ function ArchiveDateInput({ label, value, onChange }: { label: string; value: st
   </label>
 }
 
-export default function FollowUpArchive({ onBack }: { onBack: () => void }) {
+export default function FollowUpArchive({ onBack, initialTableId = '' }: { onBack: () => void; initialTableId?: string }) {
+  const [tableId, setTableId] = useState(initialTableId)
   const [keyword, setKeyword] = useState('')
   const [submittedKeyword, setSubmittedKeyword] = useState('')
   const [grade, setGrade] = useState('')
@@ -64,18 +65,22 @@ export default function FollowUpArchive({ onBack }: { onBack: () => void }) {
   const [followUpFrom, setFollowUpFrom] = useState('')
   const [followUpTo, setFollowUpTo] = useState('')
   const [data, setData] = useState<FollowUpArchiveResponse | null>(null)
+  const [tableOptions, setTableOptions] = useState<CustomerTableSummary[]>([])
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [opening, setOpening] = useState<string | null>(null)
   const [pdfUrl, setPdfUrl] = useState('')
   const [pdfTitle, setPdfTitle] = useState('')
+  const loadGeneration = useRef(0)
 
   const load = useCallback(async (targetPage: number) => {
+    const generation = ++loadGeneration.current
     setLoading(true)
     setError('')
     try {
       const next = await customerTableApi.getFollowUpArchives({
+        tableId,
         keyword: submittedKeyword,
         grade,
         archiveStatus,
@@ -84,16 +89,18 @@ export default function FollowUpArchive({ onBack }: { onBack: () => void }) {
         page: targetPage,
         pageSize: 15,
       })
+      if (generation !== loadGeneration.current) return
       setData(next)
+      setTableOptions(next.available_tables || [])
       setPage(targetPage)
     } catch (requestError: any) {
-      setError(requestError?.response?.data?.detail || '回访档案暂时无法加载，请稍后重试。')
+      if (generation === loadGeneration.current) setError(requestError?.response?.data?.detail || '回访档案暂时无法加载，请稍后重试。')
     } finally {
-      setLoading(false)
+      if (generation === loadGeneration.current) setLoading(false)
     }
-  }, [archiveStatus, followUpFrom, followUpTo, grade, submittedKeyword])
+  }, [tableId, archiveStatus, followUpFrom, followUpTo, grade, submittedKeyword])
 
-  useEffect(() => { void load(1) }, [load])
+  useEffect(() => { void load(1); return () => { loadGeneration.current++ } }, [load])
   useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl) }, [pdfUrl])
 
   const openPdf = async (item: FollowUpArchiveItem) => {
@@ -143,8 +150,15 @@ export default function FollowUpArchive({ onBack }: { onBack: () => void }) {
         <button type="button" onClick={onBack} className="shrink-0 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">← 返回客户表</button>
       </div>
       <form onSubmit={submitSearch} className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+        <label className="flex min-w-0 items-center gap-2 rounded-lg border border-indigo-200 bg-white px-3 sm:col-span-2 xl:col-span-2">
+          <span className="shrink-0 text-xs font-medium text-indigo-700">来源表格</span>
+          <select aria-label="按来源表格筛选客户" value={tableId} onChange={event => { setTableId(event.target.value); setGrade(''); setPage(1); setData(null) }} className="min-w-0 flex-1 bg-transparent py-2.5 text-sm text-gray-900 outline-none">
+            <option value="">全部表格</option>
+            {tableOptions.map(table => <option key={table.id} value={table.id}>{table.name}{table.source_sheet && table.source_sheet !== table.name ? ` · ${table.source_sheet}` : ''}（{table.row_count} 条）</option>)}
+          </select>
+        </label>
         <label className="sr-only" htmlFor="follow-up-archive-search">搜索客户</label>
-        <input id="follow-up-archive-search" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜索客户姓名、电话、等级、学科或来源表格" className="min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" />
+        <input id="follow-up-archive-search" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="在所选表格内搜索姓名、电话、等级或学科" className="min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 sm:col-span-2 xl:col-span-2" />
         <select value={grade} onChange={event => setGrade(event.target.value)} className="rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-primary">
           <option value="">全部等级</option>
           {(data?.available_grades || []).map(value => <option key={value} value={value}>{value} 级</option>)}
@@ -154,9 +168,9 @@ export default function FollowUpArchive({ onBack }: { onBack: () => void }) {
           <option value="practiced">已回访对练</option>
           <option value="unpracticed">尚未回访</option>
         </select>
-        <ArchiveDateInput label="回访从" value={followUpFrom} onChange={setFollowUpFrom} />
-        <ArchiveDateInput label="回访至" value={followUpTo} onChange={setFollowUpTo} />
-        <button type="submit" className="rounded-lg bg-primary px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700">搜索</button>
+        <div className="xl:col-span-2"><ArchiveDateInput label="回访从" value={followUpFrom} onChange={setFollowUpFrom} /></div>
+        <div className="xl:col-span-2"><ArchiveDateInput label="回访至" value={followUpTo} onChange={setFollowUpTo} /></div>
+        <button type="submit" className="rounded-lg bg-primary px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 sm:col-span-2 xl:col-span-2">搜索</button>
       </form>
     </div>
 
