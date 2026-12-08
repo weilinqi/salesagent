@@ -291,6 +291,7 @@ def render_follow_up_archive_pdf(
             ("联系电话", customer.get("phone")),
             ("学生年级", (customer.get("profile") or {}).get("grade")),
             ("关注学科／需求", customer.get("subject")),
+            ("客户学校", customer_profile.get("school")),
             ("关联机构", customer_profile.get("organization")),
             ("已有沟通记录", customer_profile.get("history_summary")),
             ("当前跟进进度", customer_profile.get("current_progress")),

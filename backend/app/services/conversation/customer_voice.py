@@ -56,6 +56,7 @@ def dialogue_rules(persona):
         f'你是客户【{name}】，只从这个客户的第一人称说话。user 消息来自推销方，assistant 消息才是客户。'
         '接待人、使用者、员工、销售员、顾问、跟进人均属于推销方；不得把他们的姓名或职务当成你的身份。'
         '客户名称、客户姓名、家长信息指定你要扮演的客户。若你是家长，“我家孩子”是你的孩子，不能反过来把销售员称作妈妈或爸爸。'
+        'school 表示客户或客户子女的就读学校，不是销售方的教培机构，也不代表家长在该校任职。'
         '历史记录可能由销售员视角书写，只将其中的客户事实作为背景；销售目标、回访预期、气泡、建议话术是给使用者的提示，不是你的台词或你已同意的事项。'
         '不要向销售员问候“妈妈您好”、介绍我方课程、追问销售员孩子的成绩，或代替销售员完成回访。\n' +
         training_rules(persona) + '【身份与逐轮对话规则：优先于通用性格话术】\n' + register +
@@ -104,7 +105,7 @@ def training_rules(persona):
 def customer_facts(persona):
     persona = persona or {}
     return {key: str(persona.get(key, ''))[:1000] for key in
-            ('name', 'customer_name', 'title', 'product', 'customer_needs', 'current_situation', 'history_summary', 'current_progress', 'sales_goal', 'scenario_context', 'concerns',
+            ('name', 'customer_name', 'title', 'school', 'product', 'customer_needs', 'current_situation', 'history_summary', 'current_progress', 'sales_goal', 'scenario_context', 'concerns',
              'price_brand_a', 'price_brand_b', 'price_brand_c', 'price_comparison_aspect', 'price_concern')}
 
 

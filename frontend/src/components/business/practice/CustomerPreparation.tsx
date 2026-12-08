@@ -7,7 +7,7 @@ import PreparationPdf from './PreparationPdf'
 export type PreparationProfile = Record<'industry' | 'scale' | 'product' | 'target' | 'organization' | 'needs' | 'preferences' | 'goal' |
   'price_brand_a' | 'price_brand_b' | 'price_brand_c' | 'price_comparison_aspect' | 'price_concern' |
   'student_name' | 'grade' | 'subject' | 'enrolled_course' | 'enrollment_intent' | 'last_contact' | 'next_step' |
-  'customer_name' | 'history_summary' | 'current_progress' | 'follow_up_expectation' | 'extras', string>
+  'customer_name' | 'school' | 'history_summary' | 'current_progress' | 'follow_up_expectation' | 'extras', string>
 type Field = [keyof PreparationProfile, string, string]
 const learnerFields: Field[] = [
   ['customer_name', '沟通联系人', '可选'], ['target', '沟通对象身份', '必填'],
@@ -29,7 +29,7 @@ const empty: PreparationProfile = {
   industry: '教育培训', scale: '', product: '', target: '', organization: '', needs: '', preferences: '', goal: '',
   student_name: '', grade: '', subject: '', enrolled_course: '', enrollment_intent: '', last_contact: '', next_step: '',
   price_brand_a: '', price_brand_b: '', price_brand_c: '', price_comparison_aspect: '', price_concern: '',
-  customer_name: '', history_summary: '', current_progress: '', follow_up_expectation: '', extras: '',
+  customer_name: '', school: '', history_summary: '', current_progress: '', follow_up_expectation: '', extras: '',
 }
 
 export function restoreProfile(saved?: Partial<PreparationProfile>): PreparationProfile {
@@ -73,7 +73,11 @@ function localPriceComparison(profile: PreparationProfile): PriceComparison | un
 export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange, onBackgroundChange, onScriptsChange }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; onBackgroundChange?: (value: Background | null) => void; onScriptsChange?: (key: string, scripts: string[]) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background, preparedTopics?: PreparedTopic[], scripts?: string[]) => Promise<void>; starting: boolean }) {
   const [profile, setProfile] = useState<PreparationProfile>(() => {
     const restored = restoreProfile(initialProfile)
-    if (trainingMode === 'follow_up') restored.follow_up_expectation ||= restored.goal
+    if (trainingMode === 'follow_up') {
+      restored.follow_up_expectation ||= restored.goal
+      restored.school ||= restored.organization
+      restored.organization = restored.school
+    }
     return restored
   })
   const [preparedTopics, setPreparedTopics] = useState<PreparedTopic[]>([])
@@ -108,7 +112,12 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const isFollowUp = trainingMode === 'follow_up'
   const goalField: Field = isFollowUp ? ['follow_up_expectation', '本次回访目标', '必填'] : ['goal', '本次沟通目标', '必填']
   const groups: [string, Field[]][] = [
-    ['家长与学生', learnerFields.map(field => isFollowUp && field[0] === 'customer_name' ? [field[0], field[1], '必填'] : field)],
+    ['家长与学生', learnerFields.flatMap((field): Field[] => {
+      if (!isFollowUp) return [field]
+      if (field[0] === 'organization') return []
+      if (field[0] === 'customer_name') return [[field[0], '客户姓名', '必填'], ['school', '学校（客户或子女就读学校）', '可选']]
+      return [field]
+    })],
     ['报名与沟通记录', enrollmentFields],
     ['本次招生对练', [['product', '拟推荐课程或服务', '必填'], ...(trainingMode === 'price_objection' ? priceFields : []), goalField]],
   ]
@@ -123,7 +132,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
 
   useEffect(() => () => { generation.current++; request.current?.abort() }, [])
   const publicQuery = JSON.stringify({
-    public_only: true, organization: profile.organization.trim(), product: profile.product.trim(),
+    public_only: true, organization: (isFollowUp ? profile.school : profile.organization).trim(), school: isFollowUp ? profile.school.trim() : '', product: profile.product.trim(),
     grade: profile.grade.trim(), subject: profile.subject.trim(), training_mode: trainingMode,
     price_brand_a: profile.price_brand_a.trim(), price_brand_b: profile.price_brand_b.trim(),
     price_brand_c: profile.price_brand_c.trim(), price_comparison_aspect: profile.price_comparison_aspect.trim(),
@@ -198,7 +207,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     } finally { if (generation.current === turn) setBusy(false) }
   }
 
-  const preparedForPractice = isFollowUp ? { ...profile, goal: profile.follow_up_expectation } : profile
+  const preparedForPractice = isFollowUp ? { ...profile, organization: profile.school, goal: profile.follow_up_expectation } : profile
 
   async function start() {
     if (!ready || starting || searching || preparingTopics) return
@@ -231,18 +240,18 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       {items.map(([key, label, requirement]) => <label key={key} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start">
         <span className="text-sm sm:w-44 shrink-0">{label} <span className="text-xs text-gray-400">{requirement}</span></span>
         {['price_concern', 'needs', 'history_summary', 'preferences'].includes(key)
-          ? <textarea aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} rows={3} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value }))} placeholder={key === 'price_concern' ? '例如：家长担心单课时费用超过预算' : undefined} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />
-          : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value }))} placeholder={key === 'price_comparison_aspect' ? '例如：单课时价格、课程总价、年费或课时包' : key === 'product' && trainingMode === 'price_objection' ? '例如：高三数学一对一、雅思6.5强化班' : requirement} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />}
+          ? <textarea aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} rows={3} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}) }))} placeholder={key === 'price_concern' ? '例如：家长担心单课时费用超过预算' : undefined} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />
+          : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}) }))} placeholder={key === 'price_comparison_aspect' ? '例如：单课时价格、课程总价、年费或课时包' : key === 'product' && trainingMode === 'price_objection' ? '例如：高三数学一对一、雅思6.5强化班' : requirement} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />}
       </label>)}
     </fieldset>)}
     {profile.extras && <label className="block text-sm">表格补充信息<textarea className="mt-1 w-full rounded border p-2" value={profile.extras} maxLength={1000} disabled={starting} onChange={e => setProfile(prev => ({ ...prev, extras: e.target.value }))} /></label>}
-    
+
     {searching && <p role="status" className="text-sm text-blue-600">{trainingMode === 'price_objection' ? '正在检索品牌和市场价格资料…' : '正在检索客户背景资料…'}</p>}
     <div id="sales-materials"  className="space-y-4">
     <div className="rounded-lg border p-3">
       <h3 className="font-medium">外部公开资料</h3>
       <p className="my-2 text-xs text-gray-600">检索使用学校、课程、年级和学科。价格专项还会使用填写的机构和比较口径。</p>
-      <button type="button" disabled={searching || preparingTopics || starting || !(profile.organization.trim() || profile.product.trim() || profile.subject.trim() || profile.grade.trim())} onClick={() => void research()} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">{searching ? '正在检索…' : background ? '更新公开资料' : '检索公开资料'}</button>
+      <button type="button" disabled={searching || preparingTopics || starting || !(profile.school.trim() || profile.organization.trim() || profile.product.trim() || profile.subject.trim() || profile.grade.trim())} onClick={() => void research()} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">{searching ? '正在检索…' : background ? '更新公开资料' : '检索公开资料'}</button>
       {researchError && <p role="alert" className="mt-2 text-sm text-amber-700">{researchError}</p>}
     </div>
     {background && <div className="rounded-lg bg-gray-50 p-3 text-sm"><h3 className="font-medium">背景介绍：{background.organization}<span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-normal text-amber-700">外部网络 · 仅供参考</span></h3>{background.digest_version && background.overview && <div className="my-3 rounded bg-white p-3"><h4 className="font-medium">机构背景</h4><p className="mt-1">{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></div>}{!background.overview && background.basic_background && <p className="my-3 rounded bg-white p-3 text-gray-700">{background.basic_background}</p>}{background.digest_version ? background.insights?.length ? <ol className="list-decimal pl-5 space-y-4">{background.insights.map((item, i) => <li key={i}><h4 className="font-medium">{item.title}</h4><p className="mt-1">{item.summary}</p><ul className="mt-2 space-y-1 text-xs">{item.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><span className="text-gray-500"> · {source.date || '日期未提供'}</span></li>)}</ul></li>)}</ol> : <p className="text-gray-500">暂未整理出可核验的公开资料；上方已列出本次情景中的已知信息。</p> : <><div className="mb-3"><h4 className="font-medium">背景概况</h4>{background.overview ? <><p>{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></> : <p className="text-gray-500">暂未查到可靠的背景概况。</p>}</div><ol className="list-decimal pl-5 space-y-3">{background.sources.map((source, i) => <li key={i}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><p>{source.summary}</p><p className="text-xs text-gray-500">{source.topic} · {source.publisher} · {source.date || '日期未提供'}</p></li>)}</ol></>}{background.gaps?.filter(gap => /失败|超时|重试|未完成|不可用/.test(gap)).map((gap, i) => <p key={i} className="mt-2 text-amber-700">{gap}</p>)}<p className="mt-3 text-xs text-gray-500">信息可能不准确或存在时效差异，请仔细甄别，并以来源原文及机构最新公布的信息为准。</p>{background.checked_at && <p className="mt-2 text-xs text-gray-400">查询时间：{new Date(background.checked_at).toLocaleString()}</p>}</div>}
