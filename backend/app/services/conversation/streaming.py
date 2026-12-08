@@ -384,6 +384,21 @@ async def parallel_context_assembly(
     except Exception as error:
         print(f"[MILESTONE] world state failed (non-fatal): {type(error).__name__}")
 
+    # 已知事实：对练前准备 + 已确认槽位，注入人设，避免家长自相矛盾。
+    try:
+        from app.services.conversation import known_facts as known_facts_rules
+
+        preparation = (session_info.get("customer_context") or {}).get("preparation") or {}
+        known_text = known_facts_rules.build_known_facts(
+            preparation=preparation,
+            deal_state=deal_snapshot if isinstance(deal_snapshot, dict) else None,
+            ledger_text="",
+        )
+        if known_text:
+            ledger_text = f"{ledger_text}\n{known_text}"
+    except Exception as error:
+        print(f"[KNOWN] facts build failed (non-fatal): {type(error).__name__}")
+
     # 并行装配 — 完整保留所有功能
     async def build_msgs():
         return handler._build_messages(

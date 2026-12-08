@@ -115,6 +115,55 @@ def new_state(template_id: str | None = None) -> dict[str, Any]:
     }
 
 
+# 对练前准备资料 → 对练槽位 的映射（有值就预填，避免学员重复询问）
+PREPARATION_SLOT_MAP: tuple[tuple[str, str], ...] = (
+    ("grade", "student_grade"),
+    ("organization", "student_school"),
+    ("subject", "target_subject"),
+    ("needs", "pain_point"),
+    ("product", "preferred_format"),
+    ("goal", "target_goal"),
+)
+
+_UNKNOWN_PREP = {"", "未知", "不清楚", "不知道", "待补充", "待了解"}
+
+
+def seed_slots_from_preparation(
+    slots: dict[str, Any] | None,
+    preparation: dict[str, Any] | None,
+    round_number: int = 0,
+) -> dict[str, Any]:
+    """把对练前已填写的信息写进槽位，作为"已经知道"的事实。
+
+    只填空槽，不覆盖对话中已经得到的答案。
+    """
+    updated = dict(slots or {})
+    prep = preparation if isinstance(preparation, dict) else {}
+    for source_key, slot_key in PREPARATION_SLOT_MAP:
+        value = str(prep.get(source_key) or "").strip()
+        if value in _UNKNOWN_PREP:
+            continue
+        if updated.get(slot_key):
+            continue
+        updated[slot_key] = {
+            "value": value[:80],
+            "evidence": "对练前准备资料",
+            "round": round_number,
+            "source": "preparation",
+        }
+    return updated
+
+
+def known_slot_keys(preparation: dict[str, Any] | None) -> set[str]:
+    """对练前准备资料里已经明确的槽位 key（用于避免重复生成问题）。"""
+    prep = preparation if isinstance(preparation, dict) else {}
+    return {
+        slot_key
+        for source_key, slot_key in PREPARATION_SLOT_MAP
+        if str(prep.get(source_key) or "").strip() not in _UNKNOWN_PREP
+    }
+
+
 def slot_value(slots: dict[str, Any], key: str) -> str:
     entry = slots.get(key) or {}
     value = entry.get("value")
