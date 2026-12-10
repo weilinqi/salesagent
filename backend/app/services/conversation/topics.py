@@ -190,6 +190,21 @@ def fallback_topics(profile: dict[str, Any]) -> list[dict[str, Any]]:
     return topics
 
 
+def _drop_known(topics: list[dict], profile: dict) -> list[dict]:
+    """去掉对练前已经填过的信息；如果全被过滤掉就保留原列表，避免侧栏空白。"""
+    try:
+        from app.services.conversation.deal_state import known_slot_keys
+
+        known = known_slot_keys(profile)
+    except Exception:
+        return topics
+    if not known:
+        return topics
+
+    filtered = [item for item in topics if item.get("code") not in known]
+    return filtered or topics
+
+
 async def prepare_topics(profile: dict, background: dict | None = None) -> list[dict]:
     from app.services.llm import get_minimax_service
 
@@ -207,7 +222,7 @@ async def prepare_topics(profile: dict, background: dict | None = None) -> list[
         logging.getLogger(__name__).warning("Topic generation failed: %s", type(error).__name__)
     fallback = fallback_topics(profile)
     if not generated:
-        return sort_topics(fallback)
+        return sort_topics(_drop_known(fallback, profile))
     # Keep one question per stage before filling the remaining slots.
     result = []
     used_codes = {item["code"] for item in generated}
@@ -220,7 +235,7 @@ async def prepare_topics(profile: dict, background: dict | None = None) -> list[
         result.append(first)
     used = {item["code"] for item in result}
     result.extend(item for item in generated if item["code"] not in used)
-    return sort_topics(result[:10])
+    return sort_topics(_drop_known(result[:10], profile))
 
 
 PRIORITY_ORDER = {"must": 0, "should": 1, "nice": 2}

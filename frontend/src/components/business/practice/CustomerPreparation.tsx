@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import practiceApi, { type PreparedTopic } from '../../../api/practice'
+import knowledgeApi, { type SearchResult, type WebSearchResult } from '../../../api/knowledge'
 import SalesSuggestions from './SalesSuggestions'
 import PreparationPdf from './PreparationPdf'
 
@@ -100,6 +101,13 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const [background, setBackground] = useState<Background | null>(null)
   const [searching, setSearching] = useState(false)
   const request = useRef<AbortController | null>(null)
+  // 用户自己搜知识库：与"检索公开资料"完全分开，互不覆盖
+  const [kbQuery, setKbQuery] = useState('')
+  const [kbResults, setKbResults] = useState<SearchResult[]>([])
+  const [kbWebResults, setKbWebResults] = useState<WebSearchResult[]>([])
+  const [kbSearching, setKbSearching] = useState(false)
+  const [kbError, setKbError] = useState('')
+  const [kbNotice, setKbNotice] = useState('')
   const generation = useRef(0)
   useEffect(() => { onProfileChange?.(profile) }, [profile, onProfileChange])
   useEffect(() => { onBackgroundChange?.(background) }, [background, onBackgroundChange])
@@ -163,6 +171,35 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       if (!controller.signal.aborted) setResearchError('公开资料检索失败，可重试或使用已填写的信息开始对练。')
     } finally {
       if (!controller.signal.aborted) setSearching(false)
+    }
+  }
+
+  /**
+   * 用户自己搜知识库（内部资料）。
+   * 只写 kbResults，不动 background / profile / preparedTopics，避免互相覆盖。
+   */
+  async function searchKnowledge() {
+    const query = kbQuery.trim()
+    if (!query || kbSearching) return
+    setKbSearching(true)
+    setKbError('')
+    setKbNotice('')
+    try {
+      const data = await knowledgeApi.search(query, 5, 'auto')
+      const results = data.results || []
+      const webResults = data.web_results || []
+      setKbResults(results)
+      setKbWebResults(webResults)
+      const notes = (data.notices || []).filter(Boolean).join('；')
+      if (!results.length && !webResults.length) {
+        setKbNotice(notes || '知识库未找到相关资料。')
+      } else {
+        setKbNotice(notes)
+      }
+    } catch {
+      setKbError('知识库搜索失败，请稍后重试。')
+    } finally {
+      setKbSearching(false)
     }
   }
 
@@ -251,8 +288,59 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     <div className="rounded-lg border p-3">
       <h3 className="font-medium">外部公开资料</h3>
       <p className="my-2 text-xs text-gray-600">检索使用学校、课程、年级和学科。价格专项还会使用填写的机构和比较口径。</p>
-      <button type="button" disabled={searching || preparingTopics || starting || !(profile.school.trim() || profile.organization.trim() || profile.product.trim() || profile.subject.trim() || profile.grade.trim())} onClick={() => void research()} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">{searching ? '正在检索…' : background ? '更新公开资料' : '检索公开资料'}</button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={searching || preparingTopics || starting || !(profile.school.trim() || profile.organization.trim() || profile.product.trim() || profile.subject.trim() || profile.grade.trim())} onClick={() => void research()} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">{searching ? '正在检索…' : background ? '更新公开资料' : '检索公开资料'}</button>
+        <input
+          aria-label="知识库搜索关键词"
+          value={kbQuery}
+          disabled={starting}
+          onChange={event => setKbQuery(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void searchKnowledge() } }}
+          placeholder="或自己搜知识库，例如：退费规则"
+          className="min-w-0 flex-1 rounded border px-2 py-1.5 text-sm sm:max-w-xs"
+        />
+        <button type="button" disabled={!kbQuery.trim() || kbSearching || starting} onClick={() => void searchKnowledge()} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">{kbSearching ? '搜索中…' : '搜索知识库'}</button>
+      </div>
       {researchError && <p role="alert" className="mt-2 text-sm text-amber-700">{researchError}</p>}
+      {kbError && <p role="alert" className="mt-2 text-sm text-amber-700">{kbError}</p>}
+      {kbNotice && <p className="mt-2 text-xs text-gray-500">{kbNotice}</p>}
+      {(kbResults.length > 0 || kbWebResults.length > 0) && (
+        <div className="mt-3 rounded-lg border border-gray-200 bg-white p-3">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-sm font-medium">搜索结果</h4>
+            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] text-emerald-700">知识库 · 内部</span>
+          </div>
+          {kbResults.length > 0 && (
+            <ul className="mt-2 space-y-2 text-xs">
+              {kbResults.map((item, index) => (
+                <li key={`${item.id}-${index}`} className="rounded border border-gray-100 p-2">
+                  <p className="text-gray-800">{item.text.slice(0, 200)}</p>
+                  <p className="mt-1 text-gray-500">
+                    {item.source || '知识库文档'}
+                    {typeof item.score === 'number' && ` · 相关度 ${(item.score * 100).toFixed(0)}`}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+          {kbWebResults.length > 0 && (
+            <div className="mt-3 border-t border-gray-100 pt-2">
+              <p className="flex items-center gap-2 text-xs text-gray-500">
+                知识库未命中，以下为网络结果
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700">外部网络 · 仅供参考</span>
+              </p>
+              <ul className="mt-1 space-y-1 text-xs">
+                {kbWebResults.slice(0, 5).map((item, index) => (
+                  <li key={`${item.url}-${index}`}>
+                    <a href={item.url} target="_blank" rel="noreferrer" className="text-primary underline">{item.title}</a>
+                    <span className="text-gray-500"> · {item.date || '日期未提供'}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
     </div>
     {background && <div className="rounded-lg bg-gray-50 p-3 text-sm"><h3 className="font-medium">背景介绍：{background.organization}<span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-normal text-amber-700">外部网络 · 仅供参考</span></h3>{background.digest_version && background.overview && <div className="my-3 rounded bg-white p-3"><h4 className="font-medium">机构背景</h4><p className="mt-1">{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></div>}{!background.overview && background.basic_background && <p className="my-3 rounded bg-white p-3 text-gray-700">{background.basic_background}</p>}{background.digest_version ? background.insights?.length ? <ol className="list-decimal pl-5 space-y-4">{background.insights.map((item, i) => <li key={i}><h4 className="font-medium">{item.title}</h4><p className="mt-1">{item.summary}</p><ul className="mt-2 space-y-1 text-xs">{item.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><span className="text-gray-500"> · {source.date || '日期未提供'}</span></li>)}</ul></li>)}</ol> : <p className="text-gray-500">暂未整理出可核验的公开资料；上方已列出本次情景中的已知信息。</p> : <><div className="mb-3"><h4 className="font-medium">背景概况</h4>{background.overview ? <><p>{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></> : <p className="text-gray-500">暂未查到可靠的背景概况。</p>}</div><ol className="list-decimal pl-5 space-y-3">{background.sources.map((source, i) => <li key={i}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><p>{source.summary}</p><p className="text-xs text-gray-500">{source.topic} · {source.publisher} · {source.date || '日期未提供'}</p></li>)}</ol></>}{background.gaps?.filter(gap => /失败|超时|重试|未完成|不可用/.test(gap)).map((gap, i) => <p key={i} className="mt-2 text-amber-700">{gap}</p>)}<p className="mt-3 text-xs text-gray-500">信息可能不准确或存在时效差异，请仔细甄别，并以来源原文及机构最新公布的信息为准。</p>{background.checked_at && <p className="mt-2 text-xs text-gray-400">查询时间：{new Date(background.checked_at).toLocaleString()}</p>}</div>}
     {trainingMode === 'price_objection' && priceComparison && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
