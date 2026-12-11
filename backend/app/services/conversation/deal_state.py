@@ -118,11 +118,11 @@ def new_state(template_id: str | None = None) -> dict[str, Any]:
 # 对练前准备资料 → 对练槽位 的映射（有值就预填，避免学员重复询问）
 PREPARATION_SLOT_MAP: tuple[tuple[str, str], ...] = (
     ("grade", "student_grade"),
+    ("school", "student_school"),
     ("organization", "student_school"),
     ("subject", "target_subject"),
     ("needs", "pain_point"),
-    ("product", "preferred_format"),
-    ("goal", "target_goal"),
+    ("target", "parent_role"),
 )
 
 _UNKNOWN_PREP = {"", "未知", "不清楚", "不知道", "待补充", "待了解"}
@@ -137,7 +137,10 @@ def seed_slots_from_preparation(
 
     只填空槽，不覆盖对话中已经得到的答案。
     """
-    updated = dict(slots or {})
+    # Old snapshots incorrectly treated the proposed course and salesperson goal as customer preferences.
+    updated = {key: entry for key, entry in (slots or {}).items()
+               if not (key in {"preferred_format", "target_goal"} and isinstance(entry, dict)
+                       and entry.get("source") == "preparation")}
     prep = preparation if isinstance(preparation, dict) else {}
     for source_key, slot_key in PREPARATION_SLOT_MAP:
         value = str(prep.get(source_key) or "").strip()
@@ -285,6 +288,7 @@ def slot_board(slots: dict[str, Any], template_id: str) -> list[dict[str, Any]]:
             "level": slot["level"],
             "stage": slot.get("stage", "discovery"),
             "filled": bool(value),
+            "source": (slots.get(slot["key"]) or {}).get("source") if value else None,
             "value": value or None,
         })
     return board

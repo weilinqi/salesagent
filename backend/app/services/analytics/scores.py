@@ -90,6 +90,13 @@ def _num(value: Any) -> float:
 # ---------------------------------------------------------------------------
 
 
+def report_percentages(situation, problem, implication, need_payoff) -> tuple[float, ...]:
+    """Current SPIN reports store four marks out of ten. Older percentage reports use one scale for all four."""
+    marks = tuple(_num(mark) for mark in (situation, problem, implication, need_payoff))
+    factor = 10 if max(marks) <= 10 else 1
+    return tuple(_clamp(mark * factor) for mark in marks)
+
+
 def compute_scores(
     *,
     situation: float = 0,

@@ -6,6 +6,11 @@ from app.services.analytics import scores
 
 
 class ConversionTests(unittest.TestCase):
+    def test_report_scale_is_converted_before_ability_bonuses(self):
+        self.assertEqual(scores.report_percentages(5, 5, 6, 5), (50, 50, 60, 50))
+        self.assertEqual(scores.report_percentages(5, 80, 60, 0), (5, 80, 60, 0))
+        self.assertEqual(scores.report_percentages(0, 0, 0, 0), (0, 0, 0, 0))
+
     def test_zero_becomes_one(self):
         self.assertEqual(scores.to_ten(0), 1)
 

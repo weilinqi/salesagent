@@ -14,7 +14,7 @@ from typing import Any
 
 # 准备档案里值得写进「已知事实」的字段与中文名
 PREP_LABELS: tuple[tuple[str, str], ...] = (
-    ("customer_name", "家长联系人"),
+    ("customer_name", "沟通联系人"),
     ("student_name", "学生姓名"),
     ("target", "沟通对象"),
     ("grade", "年级"),
@@ -29,7 +29,7 @@ PREP_LABELS: tuple[tuple[str, str], ...] = (
     ("last_contact", "上次联系"),
     ("next_step", "下一步安排"),
     ("preferences", "顾虑"),
-    ("goal", "本次目标"),
+    ("goal", "招生顾问的练习目标"),
     ("extras", "补充信息"),
 )
 
@@ -37,7 +37,7 @@ UNKNOWN_VALUES = {"", "未知", "不清楚", "不知道", "待补充", "待了�
 
 RULE_LINE = (
     "规则：以上已知信息不得再当作待确认项重复询问；"
-    "如果对话内容与已知信息冲突，以已知信息为准，并提醒销售员澄清。"
+    "如果对话内容与已知信息冲突，以对方最新明确确认的情况为准，有歧义时询问变化。"
 )
 
 
@@ -54,13 +54,15 @@ def _slot_entries(deal_state: dict[str, Any] | None) -> list[tuple[str, str, str
     if not isinstance(slots, dict):
         return []
 
-    from app.services.conversation.deal_templates import get_template, resolve_template_id
+    from app.services.conversation.deal_templates import get_template
 
-    template = get_template(resolve_template_id(deal_state.get("template_id")))
+    template = get_template(deal_state.get("template_id"))
     labels = {slot["key"]: slot["label"] for slot in template["slots"]}
 
     rows: list[tuple[str, str, str, Any]] = []
     for key, entry in slots.items():
+        if isinstance(entry, dict) and entry.get("source") == "preparation":
+            continue
         value = _clean(entry.get("value") if isinstance(entry, dict) else entry)
         if not value:
             continue
@@ -78,11 +80,13 @@ def build_known_facts(
     """返回一段可直接拼进提示词的「已知事实」文本；没有信息时返回空串。"""
     lines: list[str] = []
 
-    prep = preparation if isinstance(preparation, dict) else {}
+    prep = dict(preparation) if isinstance(preparation, dict) else {}
+    if prep.get("school"):
+        prep["organization"] = prep["school"]
     prep_rows = [(label, _clean(prep.get(key))) for key, label in PREP_LABELS]
     prep_rows = [(label, value) for label, value in prep_rows if value]
     if prep_rows:
-        lines.append("【对练前客户已提供 · 确定事实】")
+        lines.append("【对练前准备资料】")
         lines.extend(f"- {label}：{value}" for label, value in prep_rows)
 
     slot_rows = _slot_entries(deal_state)

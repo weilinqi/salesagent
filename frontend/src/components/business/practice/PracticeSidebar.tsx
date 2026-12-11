@@ -11,7 +11,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 
 import type { DealProgress } from './DealProgressPanel'
-import type { CustomerContext, PracticeTopic } from '../../../api/practice'
+import type { PracticeTopic } from '../../../api/practice'
 
 export interface PracticeGuidance {
   phase: string
@@ -40,7 +40,6 @@ export interface PendingEvent {
 }
 
 interface Props {
-  profile?: CustomerContext['preparation']
   deal: DealProgress | null
   guidance: PracticeGuidance | null
   /** 「资料」按钮等由页面传入，避免这里依赖知识库组件 */
@@ -88,10 +87,10 @@ function SectionToggle({
 }
 
 export default function PracticeSidebar({
-  profile, deal, guidance, materials, status, statusError, statusDurationMs,
+  deal, guidance, materials, status, statusError, statusDurationMs,
   pendingEvent, undoAction, topics, onToggleTopic, collapsed, onToggleCollapse, className = '',
 }: Props) {
-  const [openSection, setOpenSection] = useState<'topics' | 'gaps' | 'facts' | 'refs' | null>('topics')
+  const [openSection, setOpenSection] = useState<'topics' | 'gaps' | 'facts' | 'refs' | null>(null)
   const [showProgressDetail, setShowProgressDetail] = useState(false)
 
   const closingResult = deal?.closing?.result || null
@@ -104,14 +103,15 @@ export default function PracticeSidebar({
   const currentStageIndex = deal ? Math.max(stages.indexOf(deal.stage), 0) : -1
   const stageLabel = deal ? (stageLabels[deal.stage] || deal.stage) : (guidance?.phase || '')
 
-  const knownFromPreparation = new Set<string>()
-  if (profile?.target) knownFromPreparation.add('parent_role')
-  if (profile?.grade) knownFromPreparation.add('student_grade')
-  if (profile?.organization) knownFromPreparation.add('student_school')
-  const gap = deal?.gaps?.find(item => !knownFromPreparation.has(item.key))
-  const openingQuestion = guidance?.isInitial && topics?.find(topic => !topic.answered)
-
-  // 行动卡内容：结束建议 > 必填缺口 > SPIN 下一步
+  const slots = deal?.slots || []
+  const filledCodes = new Set(slots.filter(slot => slot.filled).map(slot => slot.key))
+  const checklist = (topics || []).map(topic => ({ ...topic, answered: topic.answered || filledCodes.has(topic.code) }))
+  const answeredCodes = new Set(checklist.filter(topic => topic.answered).map(topic => topic.code))
+  const gap = deal?.gaps.find(item => !filledCodes.has(item.key) && !answeredCodes.has(item.key))
+  const nextQuestion = checklist.find(topic => !topic.answered)
+  const questionKey = (value: string) => value.replace(/[\s\p{P}]/gu, '').toLowerCase()
+  const answeredQuestions = new Set(checklist.filter(topic => topic.answered).map(topic => questionKey(topic.question)))
+  const liveAdvice = guidance && !guidance.isInitial && guidance.script && !answeredQuestions.has(questionKey(guidance.script))
   const focus = useMemo(() => {
     if (closingReady && closingResult) {
       return {
@@ -121,30 +121,32 @@ export default function PracticeSidebar({
         hint: deal?.closing?.reason || '',
       }
     }
-    if (openingQuestion) {
-      return { tone: 'spin' as const, title: openingQuestion.label, script: openingQuestion.question, hint: openingQuestion.why || '' }
+    if (liveAdvice) {
+      return { tone: 'spin' as const, title: guidance.next_step, script: guidance.script, hint: guidance.focus }
+    }
+    if (nextQuestion) {
+      return { tone: 'spin' as const, title: nextQuestion.label, script: nextQuestion.question, hint: nextQuestion.why || '' }
     }
     if (gap) {
       return {
         tone: 'gap' as const,
         title: `先问出「${gap.label}」`,
         script: gap.ask,
-        hint: guidance?.next_step && guidance.next_step !== gap.ask ? `策略：${guidance.next_step}` : '',
+        hint: '',
       }
     }
+    const showOpening = guidance?.isInitial && !checklist.length && !filledCodes.size
     return {
       tone: 'spin' as const,
-      title: guidance?.next_step || '用开放问题了解对方最关心的目标',
-      script: guidance?.script || '',
-      hint: guidance?.focus || '',
+      title: showOpening ? guidance.next_step : '核对下一步安排',
+      script: showOpening ? guidance.script : '',
+      hint: '',
     }
-  }, [closingReady, closingResult, deal?.closing?.reason, openingQuestion, gap, guidance?.next_step, guidance?.script, guidance?.focus])
+  }, [closingReady, closingResult, deal?.closing?.reason, liveAdvice, guidance, nextQuestion, gap, checklist.length, filledCodes.size])
 
-  const slots = deal?.slots || []
-  const filledCodes = new Set(slots.filter(slot => slot.filled).map(slot => slot.key))
-  const checklist = (topics || []).map(topic => ({ ...topic, answered: topic.answered || filledCodes.has(topic.code) }))
-  const pendingSlots = slots.filter(slot => !slot.filled && !knownFromPreparation.has(slot.key))
-  const filledFacts = deal?.slots?.filter((slot) => slot.filled).map((slot) => `${slot.label}：${slot.value}`) || []
+  const pendingSlots = slots.filter(slot => !slot.filled)
+  const filledFacts = slots.filter(slot => slot.filled && slot.source !== 'preparation').map(slot => `${slot.label}：${slot.value}`)
+  const preparedFacts = slots.filter(slot => slot.filled && slot.source === 'preparation')
   const parentFacts = useMemo(() => {
     const merged = [...filledFacts, ...(guidance?.parent_facts || [])]
     return Array.from(new Set(merged.map((item) => item.trim()))).filter(Boolean)
@@ -380,16 +382,14 @@ export default function PracticeSidebar({
         />
         {openSection === 'gaps' && (
           <div className="space-y-1 rounded-lg bg-white p-2">
-            {pendingSlots.length === 0 && <p className="text-[11px] text-gray-400">必问项已全部收集</p>}
+            {pendingSlots.length === 0 && <p className="text-[11px] text-gray-400">当前没有待确认的字段</p>}
             {pendingSlots.map((slot) => (
               <div key={slot.key} className="rounded-md bg-gray-50 px-2 py-1.5">
                 <p className="text-[10px] text-gray-400">
                   {slot.label}
                   {slot.level !== 'required' && <span className="ml-1 text-gray-300">（加分）</span>}
                 </p>
-                <p className="text-[11px] leading-snug text-gray-700">
-                  {deal?.gaps.find((item) => item.key === slot.key)?.ask || slot.label}
-                </p>
+                {answeredCodes.has(slot.key) && <p className="text-[11px] text-gray-700">已问过，回答待确认</p>}
               </div>
             ))}
           </div>
@@ -397,12 +397,14 @@ export default function PracticeSidebar({
 
         <SectionToggle
           open={openSection === 'facts'}
-          label={`对方已表达（${parentFacts.length} 条）`}
+          label={`已知客户信息（${parentFacts.length + preparedFacts.length} 条）`}
           onClick={() => setOpenSection(openSection === 'facts' ? null : 'facts')}
         />
         {openSection === 'facts' && (
           <div className="rounded-lg bg-white p-2">
-            {parentFacts.length === 0
+            {preparedFacts.length > 0 && <div className="mb-2 text-[11px] text-gray-600"><strong>准备资料</strong>{preparedFacts.map(slot => <p key={slot.key}>{slot.label}：{slot.value}</p>)}</div>}
+            {parentFacts.length > 0 && <strong className="text-[11px] text-gray-600">对话中已确认</strong>}
+            {parentFacts.length === 0 && preparedFacts.length === 0
               ? <p className="text-[11px] text-gray-400">对话开始后这里会记录对方明确表达的信息</p>
               : (
                 <ul className="space-y-1">
