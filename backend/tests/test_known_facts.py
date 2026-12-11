@@ -16,7 +16,7 @@ class KnownFactsTests(unittest.TestCase):
             "organization": "松江二中",
             "subject": "数学",
         })
-        self.assertIn("对练前客户已提供", text)
+        self.assertIn("对练前准备资料", text)
         self.assertIn("年级：高二", text)
         self.assertIn("学校/机构：松江二中", text)
         self.assertIn("不得再当作待确认项重复询问", text)
@@ -57,6 +57,16 @@ class SeedSlotsTests(unittest.TestCase):
         slots = deal_state.seed_slots_from_preparation({}, {"grade": "待补充", "organization": "不清楚"})
         self.assertEqual(slots, {})
 
+    def test_seller_goal_and_product_are_not_customer_facts(self):
+        legacy = {"source": "preparation", "value": "邀约测评"}
+        slots = deal_state.seed_slots_from_preparation(
+            {"target_goal": legacy, "preferred_format": {"value": "小班", "round": 2}},
+            {"goal": "邀约测评", "product": "数学课", "target": "学生", "school": "实验中学"})
+        self.assertNotIn("target_goal", slots)
+        self.assertEqual(slots["preferred_format"]["value"], "小班")
+        self.assertEqual(slots["parent_role"]["value"], "学生")
+        self.assertEqual(slots["student_school"]["value"], "实验中学")
+
     def test_missing_preparation_is_safe(self):
         self.assertEqual(deal_state.seed_slots_from_preparation(None, None), {})
 
@@ -77,12 +87,12 @@ class TopicFilterTests(unittest.TestCase):
         self.assertNotIn("target_subject", codes)
         self.assertIn("weak_subjects", codes)
 
-    def test_all_known_falls_back_to_original(self):
+    def test_all_known_omits_answered_questions(self):
         from app.services.conversation import topics as topic_rules
 
         items = [{"code": "student_grade", "stage": "S", "priority": "must", "question": "几年级？"}]
         result = topic_rules._drop_known(items, {"grade": "高二"})
-        self.assertEqual(len(result), 1)
+        self.assertEqual(result, [])
 
     def test_no_known_info_returns_original(self):
         from app.services.conversation import topics as topic_rules

@@ -139,6 +139,26 @@ class SpinPracticeFlowTests(unittest.TestCase):
         self.assertEqual({topic["stage"] for topic in initial["topics"]}, set("SPIN"))
         self.assertEqual(self.client.post(url + "/generate").json()["topics"], initial["topics"])
 
+    def test_saved_duplicate_questions_share_completion_on_resume(self):
+        from app.models.practice import PracticeTopic
+        base = "/api/v1/practice"
+        session = self.client.post(base + "/sessions", json={
+            "scenario_id": self.scenario_id,
+            "role_config": {"position_level": "middle", "personality": "rational", "decision_style": "analytical"},
+        }).json()["session_id"]
+        with self.sessions() as db:
+            for index, question in enumerate(["哪部分最困难？", "哪部分最困难?"]):
+                db.add(PracticeTopic(session_id=session, sort_order=index, code=f"custom_{index}",
+                                     question=question, answered=bool(index)))
+            db.commit()
+        url = f"{base}/sessions/{session}/topics"
+        data = self.client.get(url).json()
+        self.assertEqual(data["total"], 1)
+        only = data["topics"][0]
+        self.assertTrue(only["answered"])
+        self.client.patch(f"{base}/topics/{only['id']}", json={"answered": False}).raise_for_status()
+        self.assertFalse(self.client.post(url + "/generate").json()["topics"][0]["answered"])
+
     def test_preview_chat_resume_finish_and_export(self):
         base = "/api/v1/practice"
         profile = {"product": "排期软件", "target": "生产经理", "goal": "预约演示", "scale": "200 人"}
@@ -178,6 +198,11 @@ class SpinPracticeFlowTests(unittest.TestCase):
         self.assertTrue(self.client.get(url + "/topics").json()["topics"][0]["answered"])
         self.assertEqual(self.client.post(url + "/end").json()["overall_score"], 75)
         summary = self.client.get(url + "/summary").json()
+        stats = self.client.get("/api/v1/users/me/stats").json()
+        self.assertEqual(stats["average_scores"]["opening"], 80)
+        self.assertEqual(stats["display_scores"]["opening"], 8)
+        history = self.client.get(base + "/sessions-list").json()
+        self.assertEqual(history["data"][0]["score"], 75)
         self.assertEqual(summary["situation"]["analysis"], "问清了当前做法。")
         self.assertEqual(self.client.get(url).json()["status"], "completed")
         pdf = self.client.get(url + "/report/pdf")

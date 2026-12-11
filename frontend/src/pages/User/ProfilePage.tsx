@@ -105,6 +105,7 @@ const ProfilePage = () => {
     }
   }
 
+  const hasSamples = !!stats && stats.samples !== 0
   if (isLoading) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
@@ -165,8 +166,8 @@ const ProfilePage = () => {
           {[
             { label: '练习次数', value: String(stats?.total_practice_sessions || 0), sub: '', icon: '📝' },
             { label: '练习时长', value: formatDuration(stats?.total_practice_seconds || 0), sub: '', icon: '⏱️' },
-            { label: '最强项', value: dimLabel(stats?.strongest_skill), sub: stats?.strongest_text || '', icon: '💪' },
-            { label: '待提升', value: dimLabel(stats?.weakest_skill), sub: stats?.weakest_text || '', icon: '📈' }
+            { label: '最强项', value: hasSamples ? dimLabel(stats?.strongest_skill) : '—', sub: hasSamples && stats?.strongest_text, icon: '💪' },
+            { label: '待提升', value: hasSamples ? dimLabel(stats?.weakest_skill) : '—', sub: hasSamples && stats?.weakest_text, icon: '📈' }
           ].map((item, idx) => (
             <div key={idx} className="bg-white rounded-xl p-4 shadow-sm">
               <div className="text-2xl mb-1">{item.icon}</div>
@@ -181,7 +182,7 @@ const ProfilePage = () => {
         <div className="bg-white rounded-xl p-6 shadow-sm">
           <h2 className="text-lg font-semibold text-gray-900 mb-6">能力雷达图</h2>
           <div className="flex justify-center">
-            <ScoreChart
+            {hasSamples ? <ScoreChart
               scores={{
                 // 优先用新的 6 维字段，没有就 fallback 到旧的 4 维
                 opening: stats?.average_scores?.opening ?? stats?.average_scores?.communication ?? 0,
@@ -191,8 +192,8 @@ const ProfilePage = () => {
                 closing: stats?.average_scores?.closing ?? 0,
                 rapport: stats?.average_scores?.rapport ?? 0,
               }}
-              size={300}
-            />
+              size={360}
+            /> : <p className="py-8 text-sm text-gray-500">完成对练并生成复盘后，这里会展示六维能力得分。</p>}
           </div>
         </div>
 
@@ -200,7 +201,7 @@ const ProfilePage = () => {
         <div className="bg-white rounded-xl p-6 shadow-sm">
           <h2 className="text-lg font-semibold text-gray-900 mb-2">自我评估</h2>
           <p className="text-sm text-gray-500 mb-4">
-            系统根据您的对练记录自动评估各项能力（满分 10）
+            系统将雷达图的各项得分折算为 1 至 10 级。
           </p>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             {(stats?.dimensions?.length
@@ -208,7 +209,7 @@ const ProfilePage = () => {
               : Object.entries(SKILL_LABELS)
             ).map(([key, label]) => {
               const score = stats?.display_scores?.[key] || 0
-              const reason = stats?.explanations?.[key] || ''
+              const reason = hasSamples ? stats?.explanations?.[key] : ''
               return (
                 <div
                   key={key}
@@ -216,15 +217,15 @@ const ProfilePage = () => {
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium text-gray-900">{label}</span>
-                    <span className="text-2xl font-bold text-primary">{score}</span>
+                    <span className="text-2xl font-bold text-primary">{hasSamples ? score : '—'}</span>
                   </div>
                   <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
                     <div
                       className="h-full bg-primary rounded-full transition-all"
-                      style={{ width: `${score * 10}%` }}
+                      style={{ width: `${hasSamples ? score * 10 : 0}%` }}
                     />
                   </div>
-                  <p className="text-xs text-gray-400">满分 10</p>
+                  <p className="text-xs text-gray-400">最高 10 级</p>
                   {reason && <p className="text-xs leading-snug text-gray-500 line-clamp-2">{reason}</p>}
                 </div>
               )

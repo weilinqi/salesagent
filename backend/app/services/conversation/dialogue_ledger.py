@@ -278,7 +278,7 @@ def facts_from_deal_state(state: dict[str, Any] | None) -> dict[str, str]:
     labels = {slot["key"]: slot["label"] for slot in get_template(state.get("template_id"))["slots"]}
     facts: dict[str, str] = {}
     for key, entry in slots.items():
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or entry.get("source") == "preparation":
             continue
         value = entry.get("value")
         if isinstance(value, str) and value.strip():

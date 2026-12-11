@@ -78,10 +78,9 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
         {"role": "system", "content": (
             "你是教培机构招生顾问的SPIN实时教练。根据对话中的身份区分家长和学生。每完成一轮招生顾问与沟通对象的来回，都必须根据最新一轮重新评估并更新侧栏。"
             "仅把对方明确说出的内容列为已知；未知信息放入待了解。不要把推测写成事实。"
-            "【已知事实】里列出的内容（对练前客户已提供、对话中已确认、已问过的话题）视为已经确认，"
-            "不得再写进待了解，也不得建议销售员重新询问；parent_facts 必须包含这些已知事实。"
-            "如果本轮对话与已知事实冲突（例如年级、学校、学科对不上），以已知事实为准，"
-            "并在 reminder 中提示销售员澄清，不要接受错误信息。"
+            "用准备资料和已问话题避免重复提问。parent_facts 只记录家长或学生在对话里明确表达的事实。"
+            "顾问的目标、拟推荐的课程和只问过但尚未得到回答的问题，都不能写成对方的陈述。"
+            "对方明确更正年级、学校或学习情况时，采用最新回答。有歧义时提醒顾问澄清。"
             "将本轮对方新提供的信息加入已知事实，并从待了解中移除已回答项。即使本轮没有新事实，也要结合销售员刚才的提问或回应，调整焦点、下一步和提醒，不能原样重复上一轮。"
             "请为对方表达的真实顾虑给一个短、具体、可立即照做的提醒；没有明显问题就给正向下一步。"
             "如果对话明确涉及具体学校、课程、价格、校区、退费/请假规则，或需要引用话术依据，"
@@ -249,15 +248,7 @@ async def update_guidance(session_id: str) -> dict[str, Any] | None:
                                     },
                                       config={"recursion_limit": 5})
         guidance = _normalize(result, training_mode)
-        # 已知事实直接并入"对方已表达"，避免侧栏显示 0 条而实际早已知道
         if known_facts_text:
-            seeded = [
-                line.lstrip("- ").strip()
-                for line in known_facts_text.splitlines()
-                if line.startswith("- ")
-            ]
-            merged = list(dict.fromkeys(seeded + (guidance.get("parent_facts") or [])))
-            guidance["parent_facts"] = merged[:8]
             guidance["known_facts"] = known_facts_text
         states = getattr(manager, "_spin_guidance", None)
         if states is None:
