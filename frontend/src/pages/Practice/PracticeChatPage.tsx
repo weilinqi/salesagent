@@ -187,6 +187,10 @@ const PracticeChatPage = () => {
     const ss = String(seconds).padStart(2, '0')
     return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`
   }
+  const preparation = currentSession?.customer_context?.preparation
+  const role = currentSession?.persona?.title || preparation?.target || ''
+  const student = /学生|学员|初中生|高中生|小学生/.test(role) && !/家长|爸|妈|父|母|监护/.test(role)
+  const speaker = currentSession?.persona?.name || (student && preparation?.student_name) || preparation?.customer_name || ''
   const targetSessionId = searchParams.get('sessionId') || currentSession?.id || null
   const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -289,7 +293,7 @@ const PracticeChatPage = () => {
       setMessages_(messages)
       setLoadedSessionId(session.id)
       void api.getDealState(session.id).then((progress) => {
-        if (!controller.signal.aborted) setDealProgress(progress)
+        if (!controller.signal.aborted) setDealProgress(current => current || progress)
       }).catch(() => { /* 历史会话可能还没有推进状态，忽略 */ })
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return
@@ -723,7 +727,7 @@ const PracticeChatPage = () => {
             </div>
             <div className="text-sm">
               <p className="font-medium text-gray-900">
-                {currentSession?.customer_context?.preparation?.customer_name || '正在准备模拟角色…'}
+                {speaker || '正在准备模拟角色…'}
               </p>
               <p className="text-gray-500">
                 {currentSession?.customer_context?.preparation?.target || getRoleLabel(selectedRoleConfig, 'position_level')} · {getRoleLabel(selectedRoleConfig, 'personality')}
@@ -761,11 +765,7 @@ const PracticeChatPage = () => {
         <div className="flex-1">
           <ChatContainer
             messages={messages_}
-            customerLabel={
-              currentSession?.persona
-                ? `${currentSession.persona.name}${currentSession.persona.title ? '·' + currentSession.persona.title.split('经理')[0].split('总监')[0] : ''}`
-                : 'AI客户'
-            }
+            customerLabel={[speaker, role].filter(Boolean).join(' · ') || 'AI客户'}
             onSendMessage={handleSendMessage}
             onStopPlayback={handleStopPlayback}
             onPlayAudio={playMessageAudio}
@@ -783,7 +783,6 @@ const PracticeChatPage = () => {
         </div>
         {/* 右侧栏：三段式（焦点卡 / 进度行 / 折叠区），可收起 */}
         <PracticeSidebar
-          profile={currentSession?.customer_context?.preparation}
           key={currentSession?.id}
           deal={dealProgress}
           guidance={spinGuidance || (currentSession?.training_mode === 'price_objection' ? INITIAL_PRICE_OBJECTION_GUIDANCE : INITIAL_SPIN_GUIDANCE)}

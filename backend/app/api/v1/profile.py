@@ -154,11 +154,11 @@ async def get_user_stats(
             continue
         state = deal_states.get(session_id)
         flags = (state.flags or {}) if state else {}
+        situation, problem, implication, need_payoff = score_rules.report_percentages(
+            report.communication_score, report.persuasion_score, report.closing_score, report.spin_score,
+        )
         per_session.append(score_rules.compute_scores(
-            situation=report.communication_score,
-            problem=report.persuasion_score,
-            implication=report.closing_score,
-            need_payoff=report.spin_score,
+            situation=situation, problem=problem, implication=implication, need_payoff=need_payoff,
             coverage_pct=(state.coverage_pct or 0) if state else 0,
             course_introduced=bool(flags.get('course_introduced')),
             objection_raised=bool(flags.get('objection_raised')),

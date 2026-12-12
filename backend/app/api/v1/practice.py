@@ -18,7 +18,7 @@ from app.models.practice import (
     Scenario, PracticeSession, AIClientRole,
     PracticeMessage, PracticeSummary, PracticeReport, PracticeTopic, PracticeFinalEvaluation,
 )
-from app.services.conversation.topics import prepare_topics
+from app.services.conversation.topics import prepare_topics, question_key
 from app.schemas.practice import (
     ScenarioCreate,
     ScenarioUpdate,
@@ -318,10 +318,10 @@ async def get_deal_state(session_id: UUID, db: Session = Depends(get_db)):
     from app.services.conversation import deal_graph, deal_state
 
     state = deal_graph.load_state(str(session_id))
+    prepared = (session.customer_context or {}).get('preparation') or {}
     if state is None:
-        prepared = (session.customer_context or {}).get('preparation') or {}
         state = deal_state.new_state(deal_state.infer_template_from_context(prepared.get('grade'), prepared.get('product')))
-    return deal_state.build_progress_payload(state)
+    return deal_state.build_progress_payload({**state, "slots": deal_state.seed_slots_from_preparation(state.get("slots"), prepared)})
 
 
 @router.post("/sessions/{session_id}/milestones/{milestone_id}/complete")
@@ -426,17 +426,15 @@ def _topic_payload(topic, slot_filled: bool = False) -> dict:
     }
 
 
-def _filled_slot_codes(db: Session, session_id) -> set:
+def _filled_slot_codes(db: Session, session: PracticeSession) -> set:
     """对练中已抽到的槽位，用来把话题卡自动划掉。"""
     from app.models.practice import PracticeDealState
 
-    state = db.query(PracticeDealState).filter(
-        PracticeDealState.session_id == str(session_id)
-    ).first()
-    if state is None:
-        return set()
-    slots = state.slots or {}
-    return {code for code, value in slots.items() if value}
+    from app.services.conversation.deal_state import seed_slots_from_preparation, is_filled
+    state = db.get(PracticeDealState, session.id)
+    preparation = (session.customer_context or {}).get('preparation') or {}
+    slots = seed_slots_from_preparation(state.slots if state else {}, preparation)
+    return {code for code in slots if is_filled(slots, code)}
 
 
 def _add_topics(db: Session, session_id, topics):
@@ -448,7 +446,6 @@ def _add_topics(db: Session, session_id, topics):
 
 
 def _session_topics(db: Session, session_id):
-
     return (
         db.query(PracticeTopic)
         .filter(PracticeTopic.session_id == str(session_id))
@@ -457,18 +454,27 @@ def _session_topics(db: Session, session_id):
     )
 
 
+def _checklist(rows, filled: set) -> dict:
+    groups = {}
+    for row in rows:
+        groups.setdefault(question_key(row.question), []).append(row)
+    topics = []
+    for group in groups.values():
+        representative = next((row for row in group if row.code in filled), group[0])
+        answered = representative.code in filled or any(row.answered for row in group)
+        topics.append(_topic_payload(representative, answered))
+    return {"topics": topics, "total": len(topics)}
+
+
 @router.get("/sessions/{session_id}/topics")
 async def list_topics(session_id: UUID, db: Session = Depends(get_db)):
     """侧栏「我的问题清单」：话题卡 + 是否已问到。"""
     session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
-    filled = _filled_slot_codes(db, session_id)
+    filled = _filled_slot_codes(db, session)
     rows = _session_topics(db, session_id)
-    return {
-        "topics": [_topic_payload(row, row.code in filled) for row in rows],
-        "total": len(rows),
-    }
+    return _checklist(rows, filled)
 
 
 @router.post("/sessions/{session_id}/topics/generate")
@@ -480,9 +486,8 @@ async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_d
 
     existing = _session_topics(db, session_id)
     if existing:
-        filled = _filled_slot_codes(db, session_id)
-        return {"topics": [_topic_payload(row, row.code in filled) for row in existing],
-                "total": len(existing), "generated": False}
+        filled = _filled_slot_codes(db, session)
+        return {**_checklist(existing, filled), "generated": False}
 
     context = session.customer_context or {}
     profile = context.get("preparation") or {}
@@ -498,7 +503,7 @@ async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_d
     db.commit()
 
     rows = _session_topics(db, session_id)
-    return {"topics": [_topic_payload(row) for row in rows], "total": len(rows), "generated": True}
+    return {**_checklist(rows, _filled_slot_codes(db, session)), "generated": True}
 
 
 @router.patch("/topics/{topic_id}")
@@ -509,7 +514,10 @@ async def update_topic_answered(topic_id: UUID, payload: TopicAnsweredRequest,
              .filter(PracticeTopic.id == str(topic_id), PracticeSession.user_id == current_user.id).first())
     if topic is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="话题不存在")
-    topic.answered = bool(payload.answered)
+    key = question_key(topic.question)
+    for row in _session_topics(db, topic.session_id):
+        if question_key(row.question) == key:
+            row.answered = payload.answered
     db.commit()
     return _topic_payload(topic)
 
@@ -999,6 +1007,26 @@ async def export_report_pdf(
     )
 
 
+def _session_scores(db: Session, session_ids) -> dict[str, float]:
+    """One percentage per session, preferring its final review over interim summaries."""
+    from app.services.analytics.scores import report_percentages
+    if not session_ids:
+        return {}
+    scores = {}
+    for summary in db.query(PracticeSummary).filter(PracticeSummary.session_id.in_(session_ids)).order_by(PracticeSummary.created_at):
+        value = (summary.scores or {}).get("overall_score")
+        if isinstance(value, (int, float)):
+            scores[summary.session_id] = value
+    for report in db.query(PracticeReport).filter(PracticeReport.session_id.in_(session_ids)).order_by(PracticeReport.created_at):
+        marks = report_percentages(report.communication_score, report.persuasion_score, report.closing_score, report.spin_score)
+        scores[report.session_id] = round(sum(marks) / 4, 1)
+    for final in db.query(PracticeFinalEvaluation).filter(PracticeFinalEvaluation.session_id.in_(session_ids)):
+        total = (final.feedback or {}).get("overall_score")
+        if isinstance(total, (int, float)):
+            scores[final.session_id] = round(total * 2.5, 1)
+    return scores
+
+
 # ============== Session List Endpoints ==============
 # NOTE: Using /sessions-list to avoid route conflict with /{session_id}
 
@@ -1031,35 +1059,10 @@ async def list_sessions(
 
     # Build session list with scenario info + real aggregates
     session_items = []
+    scores = _session_scores(db, [s.id for s in sessions])
     for s in sessions:
         scenario = db.query(Scenario).filter(Scenario.id == str(s.scenario_id)).first()
-        # Real score from latest summary or report
-        score = None
-        latest_summary = (
-            db.query(PracticeSummary)
-            .filter(PracticeSummary.session_id == s.id)
-            .order_by(PracticeSummary.created_at.desc())
-            .first()
-        )
-        if latest_summary and latest_summary.scores:
-            score = latest_summary.scores.get("overall_score")
-        if score is None:
-            latest_report = (
-                db.query(PracticeReport)
-                .filter(PracticeReport.session_id == s.id)
-                .order_by(PracticeReport.created_at.desc())
-                .first()
-            )
-            if latest_report:
-                # Average of the 4 sub-scores as a fallback
-                parts = [
-                    latest_report.communication_score or 0,
-                    latest_report.persuasion_score or 0,
-                    latest_report.closing_score or 0,
-                    latest_report.spin_score or 0,
-                ]
-                if any(parts):
-                    score = round(sum(parts) / len([p for p in parts if p]), 1)
+        score = scores.get(s.id)
         # Real message count
         message_count = (
             db.query(PracticeMessage)
@@ -1131,18 +1134,8 @@ async def get_dashboard_stats(
     completed_session_ids = [
         s.id for s in query.filter(PracticeSession.status == "completed").all()
     ]
-    real_scores: List[float] = []
-    if completed_session_ids:
-        summaries = (
-            db.query(PracticeSummary)
-            .filter(PracticeSummary.session_id.in_(completed_session_ids))
-            .all()
-        )
-        for sm in summaries:
-            if sm.scores and isinstance(sm.scores, dict) and "overall_score" in sm.scores:
-                v = sm.scores["overall_score"]
-                if isinstance(v, (int, float)):
-                    real_scores.append(float(v))
+    scores = _session_scores(db, completed_session_ids)
+    real_scores = list(scores.values())
     avg_score = round(sum(real_scores) / len(real_scores), 1) if real_scores else None
 
     # This week (last 7 days)
@@ -1155,19 +1148,7 @@ async def get_dashboard_stats(
         if s.started_at and s.ended_at:
             this_week_time += int((s.ended_at - s.started_at).total_seconds() / 60)
 
-    this_week_scores: List[float] = []
-    if this_week_sessions:
-        this_week_session_ids = [s.id for s in this_week_query.all()]
-        this_week_summaries = (
-            db.query(PracticeSummary)
-            .filter(PracticeSummary.session_id.in_(this_week_session_ids))
-            .all()
-        )
-        for sm in this_week_summaries:
-            if sm.scores and isinstance(sm.scores, dict) and "overall_score" in sm.scores:
-                v = sm.scores["overall_score"]
-                if isinstance(v, (int, float)):
-                    this_week_scores.append(float(v))
+    this_week_scores = [scores[s.id] for s in this_week_query.all() if s.id in scores]
     this_week_score = round(sum(this_week_scores) / len(this_week_scores), 1) if this_week_scores else avg_score
 
     # Improvement rate: last 7 days avg vs previous 7 days avg
@@ -1177,18 +1158,7 @@ async def get_dashboard_stats(
         PracticeSession.created_at < week_ago,
     )
     prev_week_session_ids = [s.id for s in prev_week_query.all()]
-    prev_week_scores: List[float] = []
-    if prev_week_session_ids:
-        prev_summaries = (
-            db.query(PracticeSummary)
-            .filter(PracticeSummary.session_id.in_(prev_week_session_ids))
-            .all()
-        )
-        for sm in prev_summaries:
-            if sm.scores and isinstance(sm.scores, dict) and "overall_score" in sm.scores:
-                v = sm.scores["overall_score"]
-                if isinstance(v, (int, float)):
-                    prev_week_scores.append(float(v))
+    prev_week_scores = [scores[sid] for sid in prev_week_session_ids if sid in scores]
     prev_week_avg = sum(prev_week_scores) / len(prev_week_scores) if prev_week_scores else None
     if prev_week_avg and prev_week_avg > 0 and this_week_scores:
         improvement_rate = round((sum(this_week_scores) / len(this_week_scores) - prev_week_avg) / prev_week_avg * 100, 1)
@@ -1268,19 +1238,7 @@ async def get_history_stats(
                 duration += int((s.ended_at - s.started_at).total_seconds() / 60)
 
         # 真实平均分
-        scores: List[float] = []
-        if completed:
-            completed_ids = [s.id for s in completed]
-            summaries = (
-                db.query(PracticeSummary)
-                .filter(PracticeSummary.session_id.in_(completed_ids))
-                .all()
-            )
-            for sm in summaries:
-                if sm.scores and isinstance(sm.scores, dict) and "overall_score" in sm.scores:
-                    v = sm.scores["overall_score"]
-                    if isinstance(v, (int, float)):
-                        scores.append(float(v))
+        scores = list(_session_scores(db, [s.id for s in completed]).values())
         avg = round(sum(scores) / len(scores), 1) if scores else None
 
         return HistoryStats(

@@ -15,9 +15,9 @@ function text(node) {
 const entry = rowId => ({ customerContext: { training_mode: 'follow_up' }, userContext: { follow_up_source: { tableId: 'table', rowId } } })
 const draft = rowId => ({ table_name: '招生跟进', profile: { customer_name: rowId, target: '学生家长', product: '数学测评', needs: '', goal: '预约测评' } })
 
-function setup(getPracticeProfile = async (_, rowId) => draft(rowId)) {
+function setup(getPracticeProfile = async (_, rowId) => draft(rowId), initialState = entry('customer-a')) {
   storage()
-  let location = { key: 'customer-a', state: entry('customer-a') }
+  let location = { key: 'customer-a', state: initialState }
   const starts = [], routes = []
   const store = {
     scenarios: [{ id: 'scenario' }], selectedRoleConfig: null, isLoadingScenarios: false, scenarioError: null,
@@ -80,4 +80,61 @@ test('a new customer entry still opens follow-up after returning to module selec
   const preparation = nodes(tree).find(node => node.type === 'CustomerPreparation')
   assert.equal(preparation.props.trainingMode, 'follow_up')
   assert.equal(preparation.props.initialProfile.customer_name, 'customer-b')
+})
+
+const historyKey = 'sales-agent-practice-profile-history:user'
+const profile = name => ({
+  customer_name: name, industry: '教育培训', product: '数学课', target: '学生家长',
+  organization: '', needs: '', preferences: '', goal: '预约体验',
+})
+const button = (tree, label) => nodes(tree).find(node => node.type === 'button' && text(node) === label)
+const form = tree => nodes(tree).find(node => node.type === 'CustomerPreparation').props
+
+test('manual entry is the default and a table row can be removed to restore the manual draft', async () => {
+  const app = setup(undefined, null)
+  let tree = await app.render()
+  nodes(tree).find(node => node.type === 'button' && text(node).startsWith('价格异议处理')).props.onClick()
+  tree = await app.render()
+  assert.ok(!button(tree, '外部填写'))
+  form(tree).onProfileChange(profile('手动录入'))
+  tree = await app.render()
+  button(tree, '表格填写').props.onClick()
+  tree = await app.render()
+  await nodes(tree).find(node => node.props?.open && node.props?.onPick).props.onPick({ tableId: 't', rowId: 'r' })
+  tree = await app.render()
+  assert.equal(form(tree).initialProfile.customer_name, 'r')
+  button(tree, '移除表格资料').props.onClick()
+  tree = await app.render()
+  assert.deepEqual(form(tree).initialProfile, profile('手动录入'))
+  await form(tree).onStart(form(tree).initialProfile)
+  const saved = JSON.parse(localStorage.getItem(historyKey))
+  assert.deepEqual(saved.map(row => [row.trainingMode, row.profile.customer_name]), [['price_objection', '手动录入']])
+  assert.equal(app.starts[0].userContext.customer_table_source, undefined)
+})
+
+test('a table-origin session stays out of filling history even after manual edits', async () => {
+  const app = setup()
+  const tree = await app.render()
+  await form(tree).onStart(profile('编辑后的表格资料'))
+  assert.equal(app.starts[0].userContext.preparation_origin, 'table')
+  assert.equal(localStorage.getItem(historyKey), null)
+})
+
+test('history keeps legacy manual entries for each module and excludes old table rows', async () => {
+  const app = setup(undefined, null)
+  const cases = [['full', '完整销售对练'], ['rejection', '拒绝挽回'], ['price_objection', '价格异议处理'], ['follow_up', '回访与跟进']]
+  const seed = cases.map(([mode]) => ({ id: mode, createdAt: new Date().toISOString(), trainingMode: mode, profile: profile(mode) }))
+  seed.unshift({ ...seed[0], id: 'table', profile: profile('表格记录'), customerRow: { tableId: 't', rowId: 'r' } })
+  localStorage.setItem(historyKey, JSON.stringify(seed))
+  for (const [mode, title] of cases) {
+    let tree = await app.render()
+    nodes(tree).find(node => node.type === 'button' && text(node).startsWith(title)).props.onClick()
+    tree = await app.render()
+    button(tree, '历史填写').props.onClick()
+    tree = await app.render()
+    const items = nodes(tree).filter(node => node.type === 'li')
+    assert.equal(items.length, 1)
+    assert.ok(text(items[0]).startsWith(mode))
+    button(tree, '返回选择模块').props.onClick()
+  }
 })

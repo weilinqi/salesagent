@@ -44,7 +44,7 @@ def build_topic_prompt(profile: dict[str, Any], background: dict[str, Any] | Non
         _profile_line("报名或续班意向", profile.get("enrollment_intent")),
         _profile_line("历史沟通", profile.get("history_summary")),
         _profile_line("已约定的下一步", profile.get("next_step")),
-        _profile_line("所属机构/学校", profile.get("organization")),
+        _profile_line("所属机构/学校", profile.get("school") or profile.get("organization")),
         _profile_line("推销产品", profile.get("product")),
         _profile_line("行业", profile.get("industry")),
         _profile_line("客户规模", profile.get("scale")),
@@ -99,10 +99,15 @@ def parse_topics(raw: str) -> list[dict[str, Any]]:
     return normalize_topics(items)
 
 
+def question_key(question: str) -> str:
+    return re.sub(r"[\W_]+", "", (question or "")[:60]).casefold()
+
+
 def normalize_topics(items: list[Any]) -> list[dict[str, Any]]:
     """清洗模型输出：补默认值、去重、限制条数。"""
     result: list[dict[str, Any]] = []
     seen_codes: set[str] = set()
+    seen_questions: set[str] = set()
     for index, item in enumerate(items or []):
         if not isinstance(item, dict):
             continue
@@ -113,9 +118,11 @@ def normalize_topics(items: list[Any]) -> list[dict[str, Any]]:
         if code not in SLOT_KEYS and not code.startswith("custom_"):
             code = f"custom_{code[:20] or index}"
         code = code[:40]
-        if code in seen_codes:
+        key = question_key(question)
+        if not key or code in seen_codes or key in seen_questions:
             continue
         seen_codes.add(code)
+        seen_questions.add(key)
         stage = str(item.get("stage") or "P").strip().upper()[:1]
         priority = str(item.get("priority") or "should").strip().lower()
         result.append({
@@ -134,10 +141,11 @@ def normalize_topics(items: list[Any]) -> list[dict[str, Any]]:
 
 def fallback_topics(profile: dict[str, Any]) -> list[dict[str, Any]]:
     """模型不可用时的规则兜底：按常见销售顺序给一组通用问题。"""
-    organization = str(profile.get("organization") or "").strip()
+    organization = str(profile.get("school") or profile.get("organization") or "").strip()
     product = str(profile.get("product") or "").strip()
     context = ' '.join(str(profile.get(key) or '') for key in ('product', 'target', 'organization'))
-    education = profile.get('industry') == '教育培训' or any(word in context for word in ('家长', '中学', '小学', '网课', '补习', '高考', '补课'))
+    education = bool(profile.get('grade') or profile.get('school') or profile.get('industry') == '教育培训'
+                     or any(word in context for word in ('家长', '学生', '学员', '爸爸', '妈妈', '中学', '小学', '网课', '补习', '高考', '补课')))
     if not education:
         return normalize_topics([
             {"code": code, "label": label, "stage": stage, "priority": priority, "question": question, "why": why}
@@ -169,7 +177,7 @@ def fallback_topics(profile: dict[str, Any]) -> list[dict[str, Any]]:
         })
     if organization:
         organization = organization[:35]
-        topics[2]["question"] = f"孩子在{organization}的课堂学习节奏怎么样？"
+        topics[2].update(code="custom_class_pace", label="课堂节奏", question=f"孩子在{organization}的课堂学习节奏怎么样？")
     if product:
         product = product[:35]
         topics[5]["question"] = f"如果考虑{product}，您最希望看到孩子哪方面的变化？"
@@ -184,10 +192,16 @@ def fallback_topics(profile: dict[str, Any]) -> list[dict[str, Any]]:
         topics[7]['question'] = '已报的课里，哪些安排最有帮助？'
     context_role = str(profile.get('target') or '')
     if re.search(r'学生|学员|高中生|初中生|小学生', context_role) and not re.search(r'家长|父|母|爸|妈', context_role):
-        topics[0].update(label='学习安排', question='你平时怎么安排课后的学习时间？')
+        topics[0].update(code='custom_study_routine', label='学习安排', question='你平时怎么安排课后的学习时间？')
         for item in topics:
             item['question'] = item['question'].replace('您希望孩子', '你希望自己').replace('看到孩子', '看到自己').replace('孩子', '你').replace('您', '你')
     return topics
+
+
+def _drop_known(topics: list[dict], profile: dict) -> list[dict]:
+    from app.services.conversation.deal_state import known_slot_keys
+    known = known_slot_keys(profile)
+    return [item for item in topics if item.get("code") not in known]
 
 
 async def prepare_topics(profile: dict, background: dict | None = None) -> list[dict]:
@@ -206,6 +220,18 @@ async def prepare_topics(profile: dict, background: dict | None = None) -> list[
     except Exception as error:
         logging.getLogger(__name__).warning("Topic generation failed: %s", type(error).__name__)
     fallback = fallback_topics(profile)
+    mode = profile.get('training_mode')
+    prompts = {
+        'follow_up': ('custom_followup', '本次回访', '从上次聊过以后，哪些情况有了变化？'),
+        'rejection': ('custom_hesitation', '了解顾虑', '您目前选择暂缓，最主要的考虑是什么？'),
+        'price_objection': ('custom_price_gap', '价格顾虑', '就这项费用，哪部分最需要我解释清楚？'),
+    }
+    if mode in prompts:
+        code, label, question = prompts[mode]
+        fallback.insert(0, dict(code=code, label=label, question=question, stage='S',
+                                priority='must', why='围绕本次专项练习展开', sort_order=-1))
+    fallback = _drop_known(fallback, profile)
+    generated = _drop_known(generated, profile)
     if not generated:
         return sort_topics(fallback)
     # Keep one question per stage before filling the remaining slots.
@@ -214,13 +240,16 @@ async def prepare_topics(profile: dict, background: dict | None = None) -> list[
     for stage in SPIN_STAGES:
         first = next((topic for topic in generated if topic["stage"] == stage), None)
         if first is None:
-            first = next(topic for topic in fallback if topic["stage"] == stage).copy()
+            candidate = next((topic for topic in fallback if topic["stage"] == stage), None)
+            if not candidate:
+                continue
+            first = candidate.copy()
             if first["code"] in used_codes:
                 first["code"] = f"fallback_{stage}"
         result.append(first)
     used = {item["code"] for item in result}
     result.extend(item for item in generated if item["code"] not in used)
-    return sort_topics(result[:10])
+    return sort_topics(normalize_topics(result))
 
 
 PRIORITY_ORDER = {"must": 0, "should": 1, "nice": 2}

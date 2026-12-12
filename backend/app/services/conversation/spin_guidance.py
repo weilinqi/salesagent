@@ -42,6 +42,7 @@ class GuidanceState(TypedDict, total=False):
     references: list[dict[str, Any]]
     search_attempted: bool
     last_search_query: str
+    known_facts: str
 
 
 def _json_object(text: str) -> dict[str, Any]:
@@ -77,6 +78,9 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
         {"role": "system", "content": (
             "你是教培机构招生顾问的SPIN实时教练。根据对话中的身份区分家长和学生。每完成一轮招生顾问与沟通对象的来回，都必须根据最新一轮重新评估并更新侧栏。"
             "仅把对方明确说出的内容列为已知；未知信息放入待了解。不要把推测写成事实。"
+            "用准备资料和已问话题避免重复提问。parent_facts 只记录家长或学生在对话里明确表达的事实。"
+            "顾问的目标、拟推荐的课程和只问过但尚未得到回答的问题，都不能写成对方的陈述。"
+            "对方明确更正年级、学校或学习情况时，采用最新回答。有歧义时提醒顾问澄清。"
             "将本轮对方新提供的信息加入已知事实，并从待了解中移除已回答项。即使本轮没有新事实，也要结合销售员刚才的提问或回应，调整焦点、下一步和提醒，不能原样重复上一轮。"
             "请为对方表达的真实顾虑给一个短、具体、可立即照做的提醒；没有明显问题就给正向下一步。"
             "如果对话明确涉及具体学校、课程、价格、校区、退费/请假规则，或需要引用话术依据，"
@@ -86,7 +90,7 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
             "最终只输出JSON：{phase, focus, parent_facts:[...], unknowns:[...], next_step, reminder, script, references:[{source,text}], not_found}。"
             "focus/next_step/reminder/script简短且针对本轮。parent_facts和unknowns必须反映完整近期对话，不得丢弃仍有效的已知事实。references只能来自工具结果或传入的上一轮已核实资料。phase取Situation/Problem/Implication/Need-payoff之一。"
         )},
-        {"role": "user", "content": f"这是第 {state.get('round_number', 0)} 轮完整对话。\n当前训练模式：{training_mode}\n当前阶段：{state.get('phase', 'discovery')}\n价格比较资料：{json.dumps(price_context, ensure_ascii=False) if price_context else '无'}\n上一轮侧栏：{json.dumps(previous_summary, ensure_ascii=False)}\n上次检索主题：{state.get('last_search_query') or '无'}\n最近对话：\n{state['transcript']}\n已核实资料：\n{facts}"},
+        {"role": "user", "content": f"这是第 {state.get('round_number', 0)} 轮完整对话。\n当前训练模式：{training_mode}\n当前阶段：{state.get('phase', 'discovery')}\n价格比较资料：{json.dumps(price_context, ensure_ascii=False) if price_context else '无'}\n上一轮侧栏：{json.dumps(previous_summary, ensure_ascii=False)}\n上次检索主题：{state.get('last_search_query') or '无'}\n\n{state.get('known_facts') or '【已知事实】暂无'}\n\n最近对话：\n{state['transcript']}\n已核实资料：\n{facts}"},
     ]
 
 
@@ -207,6 +211,30 @@ async def update_guidance(session_id: str) -> dict[str, Any] | None:
             f"{customer_label if row.get('role') in ('ai', 'assistant') else '销售'}：{str(row.get('content') or '')[:420]}"
             for row in recent if row.get("role") in ("user", "ai", "assistant")
         )[-6000:]
+
+        # 已知事实：对练前的准备信息 + 对练中已确认的槽位 + 已问过的话题
+        from app.services.conversation import known_facts as known_facts_rules
+
+        deal_state = None
+        try:
+            from app.services.conversation.deal_graph import load_state
+            deal_state = load_state(session_id)
+        except Exception:
+            deal_state = None
+        ledger_text = ""
+        try:
+            from app.services.conversation import dialogue_ledger
+            ledger = dialogue_ledger.build_ledger(context)
+            ledger_text = dialogue_ledger.render_ledger(
+                ledger,
+                customer_facts=dialogue_ledger.facts_from_deal_state(deal_state),
+            )
+        except Exception:
+            ledger_text = ""
+        known_facts_text = known_facts_rules.build_known_facts(
+            preparation=preparation, deal_state=deal_state, ledger_text=ledger_text,
+        )
+
         result = await _graph.ainvoke({
                                         "transcript": transcript,
                                         "phase": phase,
@@ -216,9 +244,12 @@ async def update_guidance(session_id: str) -> dict[str, Any] | None:
                                         "previous_guidance": previous,
                                         "references": previous.get("references", []),
                                         "last_search_query": previous.get("last_search_query", ""),
+                                        "known_facts": known_facts_text,
                                     },
                                       config={"recursion_limit": 5})
         guidance = _normalize(result, training_mode)
+        if known_facts_text:
+            guidance["known_facts"] = known_facts_text
         states = getattr(manager, "_spin_guidance", None)
         if states is None:
             manager._spin_guidance = states = {}

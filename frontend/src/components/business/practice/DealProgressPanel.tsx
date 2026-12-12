@@ -10,6 +10,7 @@ export interface DealSlot {
   label: string
   level: 'required' | 'recommended' | string
   stage: string
+  source?: string | null
   filled: boolean
   value: string | null
 }

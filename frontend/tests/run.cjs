@@ -14,6 +14,7 @@ require('./backendProxy.test.cjs')
 require('./chatMessageIdentity.test.cjs')
 
 require('./suggestionsVisibility.test.cjs')
+require('./practiceConsistency.test.cjs')
 
 require('./audioPause.test.cjs')
 require('./defaultVoice.test.cjs')

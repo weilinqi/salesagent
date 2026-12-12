@@ -188,6 +188,13 @@ async def analyze_session(session_id: str) -> dict[str, Any] | None:
                 )
             )
 
+        # 对练前已经填过的信息直接记为已确认，避免侧栏再让学员问一遍
+        preparation = (info.get('customer_context') or {}).get('preparation') or {}
+        if preparation:
+            state["slots"] = deal_state.seed_slots_from_preparation(
+                state.get("slots") or {}, preparation, round_number=0
+            )
+
         processed = int(state.get("processed_index") or 0)
         if processed > len(context):
             processed = 0

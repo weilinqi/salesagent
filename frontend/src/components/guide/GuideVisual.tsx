@@ -74,7 +74,7 @@ function PracticeVisual() {
       </div>
 
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        <Callout number={1} title="历史填写" text="复用以前的客户和情景配置。" />
+        <Callout number={1} title="历史填写" text="复用本模块手动填写过的客户资料。" />
         <Callout number={2} title="价格检索" text="A/B/C 和市场参考分开检索，证据和来源一起展示。" />
         <Callout number={3} title="PDF" text="先展示再下载，修改后重新生成。" />
         <Callout number={4} title="更多角度" text="替换为另一组沟通思路。" />

@@ -24,7 +24,6 @@ type PracticeProfileHistoryEntry = {
   createdAt: string
   trainingMode: 'full' | 'rejection' | 'price_objection' | 'follow_up'
   profile: PreparationProfile
-  customerRow?: CustomerRowRef
 }
 
 const PROFILE_HISTORY_LIMIT = 20
@@ -33,7 +32,7 @@ function limitProfileHistory(entries: PracticeProfileHistoryEntry[]) {
   const counts: Partial<Record<PracticeProfileHistoryEntry['trainingMode'], number>> = {}
   const seen = new Set<string>()
   return entries.filter(entry => {
-    const identity = JSON.stringify([entry.trainingMode, entry.customerRow?.tableId || '', entry.customerRow?.rowId || '', restoreProfile(entry.profile)])
+    const identity = JSON.stringify([entry.trainingMode, restoreProfile(entry.profile)])
     if (seen.has(identity)) return false
     seen.add(identity)
     const count = counts[entry.trainingMode] || 0
@@ -52,7 +51,7 @@ function readProfileHistory(userId?: string): PracticeProfileHistoryEntry[] {
     const value: unknown = JSON.parse(localStorage.getItem(profileHistoryKey(userId)) || '[]')
     if (!Array.isArray(value)) return []
     return limitProfileHistory(value.filter((entry): entry is PracticeProfileHistoryEntry =>
-      entry && typeof entry === 'object' &&
+      entry && typeof entry === 'object' && !entry.customerRow &&
       typeof entry.id === 'string' && typeof entry.createdAt === 'string' && !Number.isNaN(Date.parse(entry.createdAt)) &&
       (entry.trainingMode === 'full' || entry.trainingMode === 'rejection' || entry.trainingMode === 'price_objection' || entry.trainingMode === 'follow_up') &&
       entry.profile && typeof entry.profile === 'object' &&
@@ -64,12 +63,12 @@ function readProfileHistory(userId?: string): PracticeProfileHistoryEntry[] {
   }
 }
 
-function saveProfileHistory(userId: string | undefined, profile: PreparationProfile, trainingMode: PracticeProfileHistoryEntry['trainingMode'], customerRow?: CustomerRowRef) {
+function saveProfileHistory(userId: string | undefined, profile: PreparationProfile, trainingMode: PracticeProfileHistoryEntry['trainingMode']) {
   const entry: PracticeProfileHistoryEntry = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     createdAt: new Date().toISOString(),
     trainingMode,
-    profile, customerRow,
+    profile,
   }
   const history = limitProfileHistory([entry, ...readProfileHistory(userId)])
   try {
@@ -95,13 +94,17 @@ const PracticePage = () => {
     organization: previous?.investigationResult?.company || previous?.customerContext?.preparation?.organization || '',
     needs: previous?.customerContext?.pain_points?.join('；') || previous?.customerContext?.preparation?.needs || '',
   }
-  const entryRow = previous?.userContext?.follow_up_source as CustomerRowRef | undefined
+  const followUpRow = previous?.userContext?.follow_up_source as CustomerRowRef | undefined
+  const entryRow = followUpRow || (previous?.userContext?.customer_table_source as CustomerRowRef | undefined)
   const initialRow = previous?.customerContext?.preparation ? entryRow : undefined
   const [customerRow, setCustomerRow] = useState<CustomerRowRef | undefined>(initialRow)
   const [draftOrigin, setDraftOrigin] = useState<'table' | 'manual' | 'history'>(initialRow ? 'table' : 'manual')
   const [pickerOpen, setPickerOpen] = useState(false)
+  const draftBeforeTable = useRef<{ profile: Partial<PreparationProfile>; origin: 'manual' | 'history' } | null>(null)
+  const activeSourceClass = 'rounded-lg border border-primary bg-blue-50 px-3 py-2 text-sm text-primary'
+  const idleSourceClass = 'rounded-lg border px-3 py-2 text-sm text-gray-700 hover:bg-gray-50'
   const loadRequest = useRef<AbortController | null>(null)
-  const isFollowUp = previous?.customerContext?.training_mode === 'follow_up' || Boolean(previous?.customerContext?.follow_up || previous?.userContext?.follow_up || entryRow?.rowId)
+  const isFollowUp = previous?.customerContext?.training_mode === 'follow_up' || Boolean(previous?.customerContext?.follow_up || previous?.userContext?.follow_up || followUpRow?.rowId)
   const { user } = useAuth()
   const {
     scenarios,
@@ -165,6 +168,8 @@ const PracticePage = () => {
   }, [isFollowUp, currentStep, scenarios.length, location.key, showModuleSelection])
 
   function changeDraft(profile: Partial<PreparationProfile>, origin: typeof draftOrigin, row?: CustomerRowRef) {
+    if (origin === 'table' && draftOrigin !== 'table') draftBeforeTable.current = { profile: draft, origin: draftOrigin }
+    if (origin !== 'table') draftBeforeTable.current = null
     loadRequest.current?.abort()
     archiveRequest.current?.abort()
     setIsOpeningFollowUpArchive(false)
@@ -235,7 +240,11 @@ const PracticePage = () => {
           practice_goals: [profile.goal],
         },
       })
-      setProfileHistory(saveProfileHistory(user?.id, profile, trainingMode, customerRow))
+      const editedHistory = draftOrigin === 'history' && !moduleProfileHistory.some(entry =>
+        JSON.stringify(restoreProfile(entry.profile)) === JSON.stringify(restoreProfile(profile)))
+      if (!customerRow && (draftOrigin === 'manual' || editedHistory)) {
+        setProfileHistory(saveProfileHistory(user?.id, profile, trainingMode))
+      }
       navigate('/practice/chat')
     } catch (error) {
       setStartError(error instanceof Error ? error.message : '启动对练失败')
@@ -393,18 +402,25 @@ const PracticePage = () => {
               <div className="mt-5 rounded-lg border p-3">
                 <h3 className="mb-2 text-sm font-semibold">客户资料来源</h3>
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" disabled={isStarting} onClick={() => setPickerOpen(true)} className="rounded-lg border px-3 py-2 text-sm text-primary">内部客户表</button>
-                  <button type="button" disabled={isStarting} onClick={() => { if (draftOrigin !== 'manual' || loadingRow) changeDraft({}, 'manual'); else setShowProfileHistory(false) }} className="rounded-lg border px-3 py-2 text-sm">外部填写</button>
-                  <button type="button" disabled={isStarting} onClick={() => setShowProfileHistory(value => !value)} aria-expanded={showProfileHistory} aria-controls="practice-profile-history" className="rounded-lg border px-3 py-2 text-sm">历史填写</button>
+                  <button type="button" disabled={isStarting} onClick={() => setPickerOpen(true)} className={draftOrigin === 'table' ? activeSourceClass : idleSourceClass}>表格填写</button>
+                  <button type="button" disabled={isStarting} onClick={() => setShowProfileHistory(value => !value)} aria-expanded={showProfileHistory} aria-controls="practice-profile-history" className={showProfileHistory ? activeSourceClass : idleSourceClass}>历史填写</button>
                 </div>
-                <p className="mt-2 text-xs text-gray-600">{draftOrigin === 'history' ? '当前使用历史填写快照' : draftOrigin === 'table' ? '当前使用内部客户表' : '当前为外部填写，可直接录入或粘贴招生沟通情况'}{customerRow?.tableName && ` · ${customerRow.tableName}`}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-600">
+                  <span>{draftOrigin === 'history' ? '已使用本模块的历史填写' : draftOrigin === 'table' ? `当前使用表格资料${customerRow?.tableName ? ` · ${customerRow.tableName}` : ''}` : '可直接填写下方资料，或粘贴一段招生沟通情况。'}</span>
+                  {draftOrigin === 'table' && (
+                    <button type="button" disabled={isStarting} className="text-primary hover:underline"
+                      onClick={() => changeDraft(draftBeforeTable.current?.profile || {}, draftBeforeTable.current?.origin || 'manual')}>
+                      移除表格资料
+                    </button>
+                  )}
+                </div>
                 <CustomerPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onPick={row => void loadRow(row)} />
               </div>
               {showProfileHistory && (
                 <div id="practice-profile-history" className="mt-4 rounded-lg border border-blue-100 bg-blue-50/50 p-4" aria-label="历史填写记录">
                   <h3 className="mb-3 text-sm font-semibold text-gray-800">{moduleTitle} · 历史填写</h3>
                   {moduleProfileHistory.length === 0 ? (
-                    <p className="text-sm text-gray-500">当前模块还没有成功开始过的对练记录。</p>
+                    <p className="text-sm text-gray-500">本模块暂无手动填写记录。直接填写资料并开始对练后，会保存在这里。</p>
                   ) : (
                     <ul className="space-y-2">
                       {moduleProfileHistory.map(entry => (
@@ -414,7 +430,7 @@ const PracticePage = () => {
                               {entry.profile.customer_name || entry.profile.student_name || entry.profile.organization || entry.profile.target || entry.profile.product || '未命名对象'}
                             </p>
                             <p className="mt-1 truncate text-xs text-gray-600">
-                              {entry.trainingMode === 'follow_up' ? '回访与跟进' : entry.trainingMode === 'rejection' ? '拒绝挽回' : entry.trainingMode === 'price_objection' ? '价格异议处理' : '完整销售对练'} · {entry.profile.target || entry.profile.product}
+                              {entry.profile.target || entry.profile.product}
                             </p>
                             <p className="mt-1 text-xs text-gray-400">{new Date(entry.createdAt).toLocaleString()}</p>
                           </div>
@@ -422,7 +438,7 @@ const PracticePage = () => {
                             type="button"
                             disabled={isStarting}
                             onClick={() => {
-                              changeDraft(restoreProfile(entry.profile), 'history', entry.customerRow)
+                              changeDraft(restoreProfile(entry.profile), 'history')
                             }}
                             className="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
                           >
