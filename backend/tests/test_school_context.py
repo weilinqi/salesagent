@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from app.services.school_context import school_search_name, school_result_matches, resolve_school_name, extract_school
+from app.services.school_context import school_search_name, school_official_url, school_result_matches, resolve_school_name, extract_school
 from app.services.customer_tables import _cell_issue, refresh_existing_table_schema
 from app.services.preparation import PreparationProfile, collect_information, build_prepared_persona
 from app.services.sales_material import research, search_key
@@ -11,8 +11,11 @@ from app.api.v1.follow_ups import _fallback, OrganizeRequest, organize_follow_up
 
 class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
     def test_known_aliases_resolve_exactly_and_do_not_merge_branches(self):
-        for short, full in [('松二', '上海市松江二中'), ('上中', '上海市上海中学'), ('建平', '上海市建平中学'),
-                            ('华二松江', '华东师范大学第二附属中学松江分校'), ('复旦附中', '复旦大学附属中学')]:
+        for short, full in [('松二', '上海市松江二中'), ('上宝外', '上海大学附属宝山外国语学校'), ('上中', '上海市上海中学'), ('建平', '上海市建平中学'),
+                            ('华二松江', '华东师范大学第二附属中学松江分校'), ('复旦附中', '复旦大学附属中学'),
+                            ('上外云间', '上海外国语大学附属外国语学校松江云间中学'),
+                            ('至德', '上海民办至德实验学校'), ('上实', '上海市实验学校'),
+                            ('复附', '复旦大学附属中学')]:
             self.assertEqual(school_search_name(short), full)
             self.assertTrue(school_result_matches(short, full + '学校简介，重视学生培养和教学。'))
         self.assertFalse(school_result_matches('上中', '上中科技有限公司介绍，业务是学校管理软件。'))
@@ -24,14 +27,154 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(school_result_matches('松二', '松二附校学校简介。'))
         self.assertEqual(school_search_name('华二松江实验'), '华二松江实验')
 
-    async def test_new_aliases_require_explicit_authority_evidence_and_ambiguity_is_not_guessed(self):
-        row = {'title': '招生说明', 'snippet': '上海市示例中学（简称“示中”）是一所公办学校。', 'url': 'https://edu.example.gov.cn/school'}
+    async def test_requested_nicknames_use_model_then_return_verified_school_sources(self):
+        for short in ('上外云间', '建平', '松二', '复附', '至德', '上实'):
+            with self.subTest(short=short):
+                full = school_search_name(short)
+                url = school_official_url(short)
+                row = {'title': full, 'snippet': full + '学校简介，介绍办学情况。', 'url': url}
+                search = AsyncMock(return_value=[row])
+                with patch('app.services.research_digest.ask_json',
+                           new=AsyncMock(return_value={'candidates': [
+                               '上海市至德中学' if short == '至德' else full]})) as model, \
+                     patch('app.services.sales_material.search_via_mcp', new=search), \
+                     patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
+                    result = await research(short, '数学课', '数学', '8', admissions=True)
+                model.assert_awaited_once()
+                self.assertEqual(result['organization'], full)
+                self.assertTrue(any(source['topic'] == '机构背景' and source['url'] == url
+                                    for source in result['sources']))
+                self.assertTrue(any('"' + full + '"' in call.args[0] for call in search.await_args_list))
+                self.assertFalse(any('"' + short + '"' in call.args[0] for call in search.await_args_list))
+
+    async def test_malformed_school_search_link_is_not_shown(self):
+        full = school_search_name('上外云间')
+        good = school_official_url('上外云间')
+        rows = [
+            {'title': full, 'snippet': full + '学校简介，介绍办学情况。',
+             'url': 'https://www.songjiang.gov.cn/shsj_main%5Cbroken.pdf'},
+            {'title': full, 'snippet': full + '学校简介，介绍办学情况。', 'url': good},
+        ]
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [full]})), \
+             patch('app.services.sales_material.search_via_mcp', new=AsyncMock(return_value=rows)), \
+             patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
+            result = await research('上外云间', '数学课', '数学', '8', admissions=True)
+        self.assertTrue(result['sources'])
+        self.assertFalse(any('%5c' in source['url'].lower() for source in result['sources']))
+
+    def test_verified_school_does_not_accept_another_short_name_match(self):
+        self.assertFalse(school_result_matches('上海民办至德实验学校',
+                         '苏州市至德教育集团学校简介，开展中小学教育。'))
+        self.assertFalse(school_result_matches('上海市实验学校',
+                         '上实附小学校简介，开展小学教育。'))
+
+    async def test_former_school_name_resolves_from_official_rename_notice(self):
+        old = '淞谊中学'
+        current = '上海市宝山区淞谊实验学校'
+        row = {'title': '宝山区教育局更名公告',
+               'snippet': '上海市淞谊中学更名为' + current + '。该校为九年一贯制学校。',
+               'url': 'https://xxgk.shbsq.gov.cn/article.html'}
         search = AsyncMock(return_value=[row])
-        self.assertEqual(await resolve_school_name('示中', search), '上海市示例中学')
-        self.assertIn('学校 简称 全称 教育局', search.await_args.args[0])
-        self.assertEqual(await resolve_school_name('示中', AsyncMock(return_value=[{**row, 'url': 'https://advert.example.com/a'}])), '示中')
-        other = {**row, 'snippet': '另一市示例中学（简称“示中”）是一所公办学校。'}
-        self.assertEqual(await resolve_school_name('示中', AsyncMock(return_value=[row, other])), '示中')
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [current]})) as model:
+            self.assertEqual(await resolve_school_name(old, search), current)
+        model.assert_awaited_once()
+        self.assertIn('\"' + current + '\"', search.await_args.args[0])
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [current]})):
+            self.assertEqual(await resolve_school_name(old, AsyncMock(return_value=[
+                {**row, 'url': 'https://advert.example.com/a'}])), current)
+
+    async def test_model_first_candidate_is_searched_before_directory_fallback(self):
+        first = '上海市淞宜实验学校'
+        expected = '上海市宝山区淞谊实验学校'
+        search = AsyncMock(return_value=[])
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [first]})) as model:
+            self.assertEqual(await resolve_school_name('淞宜', search, '上海 宝山 8年级'), expected)
+        model.assert_awaited_once()
+        self.assertTrue(search.await_args_list)
+        self.assertEqual(search.await_args_list[0].args[0].split('"')[1], first)
+        self.assertFalse(any('"淞宜"' in call.args[0] for call in search.await_args_list))
+
+    async def test_school_directory_rejects_wrong_grade_and_supports_school_stage(self):
+        for hint, grade, expected in [
+            ('杨泰', '8年级', '上海市宝山区杨泰实验中学'),
+            ('杨泰', '5年级', '上海市宝山区杨泰实验小学'),
+            ('吴淞实验', '7年级', '上海市吴淞实验学校'),
+            ('宝山实验', '9年级', '上海市宝山实验学校')]:
+            with self.subTest(hint=hint, grade=grade):
+                with patch('app.services.research_digest.ask_json',
+                           new=AsyncMock(return_value={'candidates': []})) as model:
+                    self.assertEqual(await resolve_school_name(hint, AsyncMock(return_value=[]), grade), expected)
+                model.assert_awaited_once()
+
+    async def test_model_guess_is_searched_but_documented_old_name_wins(self):
+        for short, guessed, expected in [
+            ('宝外', '上海宝山区世外学校', '上海大学附属宝山外国语学校'),
+            ('宝教院实验', '上海市宝山区教育学院附属中学', '上海市宝山区淞谊实验学校'),
+            ('新世纪', '上海市宝钢新世纪学校', '上海市宝山实验学校分校')]:
+            with self.subTest(short=short):
+                search = AsyncMock(return_value=[])
+                with patch('app.services.research_digest.ask_json',
+                           new=AsyncMock(return_value={'candidates': [guessed]})) as model:
+                    self.assertEqual(await resolve_school_name(short, search, '8年级'), expected)
+                model.assert_awaited_once()
+                self.assertTrue(search.await_args_list[0].args[0].startswith('"' + guessed + '"'))
+                self.assertTrue(any(call.args[0].startswith('"' + expected + '"')
+                                    for call in search.await_args_list))
+
+    async def test_directory_source_is_shown_when_search_has_no_school_result(self):
+        with patch('app.services.sales_material.search_via_mcp', new=AsyncMock(return_value=[])), \
+             patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': ['上海市月浦中学']})), \
+             patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
+            result = await research('', '数学课', '数学', '8', school='月浦中学', admissions=True)
+        self.assertEqual(result['organization'], '上海市月浦中学')
+        self.assertTrue(any(source['topic'] == '机构背景' and 'xxgk.shbsq.gov.cn' in source['url']
+                            for source in result['sources']))
+
+    async def test_unknown_nickname_is_guessed_before_search_and_verified(self):
+        full = '上海示范大学附属宝山外国语学校'
+        row = {'title': full, 'snippet': full + '位于宝山区，是一所学校。', 'url': 'https://jcjyjt.shu.edu.cn/school'}
+        search = AsyncMock(return_value=[row])
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [full]})) as model:
+            self.assertEqual(await resolve_school_name('示宝外', search, '上海 宝山 四年级 数学'), full)
+        model.assert_awaited_once()
+        self.assertTrue(search.await_args.args[0].startswith('"' + full + '"'))
+        self.assertNotIn('示宝外', search.await_args.args[0])
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [full]})):
+            self.assertEqual(await resolve_school_name('示宝外', AsyncMock(return_value=[
+                {**row, 'url': 'https://advert.example.com/a'}])), '')
+
+    async def test_official_page_corrects_imperfect_model_name(self):
+        formal = '上海示范大学附属宝山外国语学校'
+        guessed = '上海市宝山区示宝外国语小学'
+        row = {'title': '首页 - ' + formal, 'snippet': formal + '是一所学校。',
+               'url': 'https://school.bsedu.org.cn/Sdbw/'}
+        search = AsyncMock(return_value=[row])
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [guessed]})):
+            self.assertEqual(await resolve_school_name('示宝外', search), formal)
+        self.assertTrue(search.await_args.args[0].startswith('"' + guessed + '"'))
+
+    async def test_existing_but_unrelated_school_is_not_accepted(self):
+        search = AsyncMock(return_value=[{
+            'title': '上海市宝山区实验小学', 'snippet': '上海市宝山区实验小学学校简介。',
+            'url': 'https://edu.example.gov.cn/school'}])
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': ['上海市宝山区实验小学']})):
+            self.assertEqual(await resolve_school_name('示宝外', search), '')
+        self.assertTrue(search.await_args.args[0].startswith('\"上海市宝山区实验小学\"'))
+
+    async def test_model_failure_never_searches_raw_abbreviation(self):
+        search = AsyncMock()
+        with patch('app.services.research_digest.ask_json', new=AsyncMock(side_effect=TimeoutError())):
+            self.assertEqual(await resolve_school_name('示宝外', search), '')
+        search.assert_not_awaited()
 
     def test_customer_school_is_extracted_from_labels_and_natural_child_phrases(self):
         self.assertEqual(extract_school('客户姓名：王女士；学校：上中；接待人：小陈'), '上中')
@@ -57,6 +200,17 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
         with patch('app.services.preparation.get_minimax_service', side_effect=RuntimeError('offline')):
             result = await collect_information(PreparationProfile(), '学校：松二；产品：数学课；对象：家长；目标：试听', 'follow_up')
         self.assertEqual(result['profile']['school'], '松二')
+
+    async def test_unresolved_nickname_is_not_sent_to_search(self):
+        search = AsyncMock(return_value=[])
+        with patch('app.services.sales_material.resolve_school_name', new=AsyncMock(return_value='')), \
+             patch('app.services.sales_material.search_via_mcp', new=search), \
+             patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
+            result = await research('', '数学课', '数学', '四年级', 'full',
+                                    school='示宝外', admissions=True)
+        queries = '\n'.join(call.args[0] for call in search.await_args_list)
+        self.assertNotIn('示宝外', queries)
+        self.assertTrue(any('学校简称未能核实' in gap for gap in result['gaps']))
 
     async def test_research_prioritizes_school_namesakes_and_does_not_search_the_parent_name(self):
         rows = [{'title': '上中科技公司简介', 'snippet': '上中科技主营业务为学校软件。', 'url': 'https://company.example.com/a'},

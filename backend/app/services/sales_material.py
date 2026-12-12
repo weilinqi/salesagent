@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, HttpUrl
 from app.services.preparation import PreparationProfile, LABELS, lookup_overview
 from app.services.search import search_via_mcp, SearchUnavailable
 from app.services.research_digest import identify_roles, make_plans, summarize, entity_matches, entity_aliases
-from app.services.school_context import is_school, school_search_name, school_result_matches, resolve_school_name
+from app.services.school_context import is_school, school_search_name, school_result_matches, resolve_school_name, school_official_url, school_registry_entry
 
 class MaterialSource(BaseModel):
     title: str = Field(max_length=300)
@@ -164,6 +164,15 @@ async def research(organization='', product='', needs='', target='', training_mo
                    price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect='', school='', *, admissions=False):
     supplied_organization = organization
     organization = school.strip() or organization
+    # Resolve the school before building search plans. Short names such as 至德
+    # do not contain 学校/中学 and otherwise get treated as companies.
+    school_resolution_attempted = bool((admissions or school) and organization)
+    pre_resolved_school = (await resolve_school_name(
+        organization, search_via_mcp, context=' '.join((product, needs, target)))
+        if school_resolution_attempted else '')
+    if pre_resolved_school:
+        organization = pre_resolved_school
+
     price_aspect = price_comparison_aspect or '价格'
     if training_mode == 'price_objection':
         roles = {
@@ -203,14 +212,26 @@ async def research(organization='', product='', needs='', target='', training_mo
         else:
             roles = await identify_roles(organization, product, needs, target)
         if school:
-            roles['customer'] = school.strip()
+            roles['customer'] = organization
         plans = make_plans(roles)
-    education_customer = bool(school) or is_school(roles.get('customer')) or any(term in product + target for term in ('课程', '教培', '学生', '家长', '辅导', '年级'))
+    education_customer = admissions or bool(school) or is_school(roles.get('customer')) or any(term in product + target for term in ('课程', '教培', '学生', '家长', '辅导', '年级'))
     resolved_school = roles.get('customer') or ''
     if education_customer and resolved_school:
-        resolved_school = await resolve_school_name(resolved_school, search_via_mcp)
-        plans = [(topic, query.replace(f'"{anchor}"', f'"{resolved_school}"') if anchor == roles.get('customer') else query, anchor, subjects)
-                 for topic, query, anchor, subjects in plans]
+        resolved_school = (pre_resolved_school if school_resolution_attempted else await resolve_school_name(
+            resolved_school, search_via_mcp, context=' '.join((product, needs, target))))
+        if resolved_school:
+            plans = [(topic, query.replace(f'"{anchor}"', f'"{resolved_school}"') if anchor == roles.get('customer') else query, anchor, subjects)
+                     for topic, query, anchor, subjects in plans]
+        else:
+            # A model guess without an authoritative match is not a search term.
+            plans = [plan for plan in plans if plan[2] != roles.get('customer')]
+    if education_customer and resolved_school:
+        official_url = school_official_url(resolved_school)
+        official_host = (urlsplit(official_url).hostname or '') if official_url else ''
+        if official_host:
+            plans.insert(0, ('机构背景',
+                f'"{resolved_school}" site:{official_host} 学校 简介 办学',
+                roles.get('customer') or resolved_school, []))
     async def search(plan):
         try:
             return await asyncio.wait_for(search_via_mcp(plan[1], 10), 12)
@@ -221,25 +242,53 @@ async def research(organization='', product='', needs='', target='', training_mo
         except Exception:
             return '搜索连接失败，请稍后重试。'
     outcomes = await asyncio.gather(*(search(p) for p in plans))
+    def school_source_rank(row):
+        url = str(row.get('url') or row.get('link') or '')
+        if '%5c' in url.lower() or '\\' in url:
+            return -100
+        host = (urlsplit(url).hostname or '').lower()
+        official = (urlsplit(school_official_url(resolved_school)).hostname or '').lower() if resolved_school else ''
+        score = (30 if official and (host == official or host.endswith('.' + official))
+                 else 20 if host.endswith(('.gov.cn', '.edu.cn')) or host == 'school.bsedu.org.cn' else 10)
+        title = str(row.get('title') or '')
+        if title.strip() == resolved_school:
+            score += 8
+        if any(term in title for term in ('简介', '介绍', '概况', '章程', '学校概况')):
+            score += 5
+        if any(term in title for term in ('招聘', '预算', '决算', '录取名单')):
+            score -= 6
+        return score
     overview = None
     customer = roles.get('customer')
-    if customer and training_mode != 'price_objection':
+    if customer and resolved_school and training_mode != 'price_objection':
         background_rows = [row for plan, rows in zip(plans, outcomes)
                            if plan[0] == '机构背景' and isinstance(rows, list)
-                           for row in rows]
+                           for row in rows if school_source_rank(row) >= 0]
+        if education_customer:
+            background_rows.sort(key=school_source_rank, reverse=True)
         overview = await lookup_overview(resolved_school if education_customer else customer, background_rows, school_context=education_customer)
     sources, gaps, seen = [], [], set()
+    if education_customer and roles.get('customer') and not resolved_school:
+        gaps.append('学校简称未能核实为正式校名；已跳过学校专属检索，仍可参考通用课程和考试资料。')
     grades = set(re.findall(r'高[一二三]|初[一二三]|[一二三四五六]年级', target + needs))
     for plan, rows in zip(plans, outcomes):
+        if isinstance(rows, list) and plan[0] == '机构背景' and education_customer:
+            rows = sorted((row for row in rows if isinstance(row, dict)),
+                          key=school_source_rank, reverse=True)
         found = 0
         for row in rows if isinstance(rows, list) else []:
             if not isinstance(row, dict): continue
+            if school_source_rank(row) < 0: continue
             title, summary = str(row.get('title','')), str(row.get('snippet',''))
             corpus = title + ' ' + summary
-            school_plan = education_customer and plan[2] == roles.get('customer')
+            school_plan = bool(roles.get('customer')) and education_customer and plan[2] == roles.get('customer')
             if school_plan and not school_result_matches(resolved_school, corpus):
                 continue
             if plan[0] == '通用课程参考' and not any(t in corpus for t in ('课程标准', '教学大纲', '学习目标', '教育部', '教育委员会')): continue
+            if plan[0] == '升学考试考查方向':
+                exam = '高考' if '高考' in plan[1] else '中考'
+                if exam not in corpus or not any(t in corpus for t in ('考试范围', '考查', '命题', '课程标准', '考试说明', '考试大纲')):
+                    continue
             if plan[0] == '机构背景' and not any(t in corpus for t in (
                 '简介', '概况', '成立', '主营', '培养', '示范', '重点', '办学', '校史', '招生', '发展',
                 '总部', '品牌', '上市', '门店', '经营', '规模', '集团', '业务', '餐饮', '火锅', '汽车',
@@ -251,7 +300,9 @@ async def research(organization='', product='', needs='', target='', training_mo
             if plan[2] and not school_plan and not entity_matches(plan[2], corpus): continue
             if plan[3] and not any(s in corpus for s in plan[3]): continue
             row_grades = set(re.findall(r'高[一二三]|初[一二三]|[一二三四五六]年级', corpus))
-            if plan[0] not in ('产品资料', '课程衔接', '产品适配', '机构背景') and grades and row_grades and not grades.intersection(row_grades): continue
+            # The entrance exam covers the whole school stage, not only the
+            # student's current grade (e.g. 高一 still needs 高考 scope).
+            if plan[0] not in ('产品资料', '课程衔接', '产品适配', '机构背景', '升学考试考查方向') and grades and row_grades and not grades.intersection(row_grades): continue
             if any(s in corpus for s in ('用户评价','产品评价','口碑','好评','差评','投诉','避雷')): continue
             canonical = url.split('#')[0].rstrip('/')
             if canonical in seen: continue
@@ -262,6 +313,19 @@ async def research(organization='', product='', needs='', target='', training_mo
             if found >= (1 if training_mode == 'price_objection' else (3 if len(plans) > 3 else 4)): break
         if not found:
             gaps.append(plan[0] + ('：' + rows if isinstance(rows, str) else '：暂无同时匹配关键词的公开资料。'))
+    # A dated education bureau directory is a school-specific public source.
+    # It supplies name and school stage when the search API omits the listing.
+    if education_customer and resolved_school and not any(
+            source.get('topic') == '机构背景' for source in sources):
+        entry = school_registry_entry(resolved_school)
+        if entry:
+            source = dict(title='宝山区教育局学校名录',
+                summary=f"宝山区教育局{entry['published'][:4]}年学校名录列有{resolved_school}，办学层次为{entry['kind']}。名单日期为{entry['published']}，近期安排以学校或教育局最新公告为准。",
+                url=entry['source'], date=entry['published'], publisher='宝山区教育局', topic='机构背景')
+            sources.insert(0, source)
+            if overview is None:
+                overview = {key: source[key] for key in ('title', 'summary', 'url')}
+            gaps = [gap for gap in gaps if not gap.startswith('机构背景：')]
     if any(s in product for s in ('数学','英语','语文','物理','化学','生物')):
         gaps.append('课程难度需核对课程或试题原文；不能根据学校名气或检索摘要推断。')
     price_comparison = {}
@@ -290,7 +354,7 @@ async def research(organization='', product='', needs='', target='', training_mo
         insights = await summarize(roles, sources[:12])
     if sources and not insights:
         gaps.append('已检索到资料，但暂未完成可靠概括，请重试；未将零散摘要充作整理结果。')
-    return dict(organization=roles.get('customer') or organization, overview=overview,
+    return dict(organization=resolved_school or roles.get('customer') or organization, overview=overview,
         roles=roles, insights=insights, digest_version=1, sources=sources[:12], gaps=list(dict.fromkeys(gaps))[:10],
         basic_background=('公开资料尚未提供可核验的机构背景时，当前已知情景信息为：' +
             '；'.join(f'{label}：{value.strip()}' for label, value in (

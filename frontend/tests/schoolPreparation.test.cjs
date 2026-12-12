@@ -14,6 +14,7 @@ function text(node) {
 test('follow-up school is optional, searches the school instead of the parent, and changing it refreshes sources', async t => {
   const h = harness(), searches = [], starts = []
   h.client.defaults.adapter = async config => {
+    if (config.url.endsWith('/topics')) return reply(config, { topics: [] })
     const data = JSON.parse(config.data)
     searches.push(data)
     return reply(config, { organization: data.organization, sources: [],
@@ -25,15 +26,15 @@ test('follow-up school is optional, searches the school instead of the parent, a
     initialProfile: { customer_name: '王女士', school: '松二', product: '数学课', target: '高二家长', follow_up_expectation: '预约试听' },
     onStart: async (profile, background) => starts.push({ profile, background }) }
   async function render() { h.render(() => Page(props)); h.mount(); await settle(); return h.render(() => Page(props)) }
-  async function search(tree) {
-    const button = nodes(tree).find(node => node.type === 'button' && /检索公开资料|更新公开资料/.test(text(node)))
-    button.props.onClick()
+  async function waitForSearch() {
+    await new Promise(resolve => setTimeout(resolve, 700))
     await settle()
     return render()
   }
   let tree = await render()
   assert.equal(searches.length, 0)
-  tree = await search(tree)
+  assert.equal(nodes(tree).some(node => node.type === 'button' && /检索公开资料|生成 SPIN 提问清单/.test(text(node))), false)
+  tree = await waitForSearch()
   assert.equal(searches[0].organization, '松二')
   assert.equal(searches[0].school, '松二')
   assert.ok(!JSON.stringify(searches).includes('王女士'))
@@ -42,7 +43,7 @@ test('follow-up school is optional, searches the school instead of the parent, a
   nodes(schoolLabel).find(node => node.type === 'input').props.onChange({ target: { value: '建平' } })
   tree = await render()
   assert.equal(searches.length, 1)
-  tree = await search(tree)
+  tree = await waitForSearch()
   assert.equal(searches.at(-1).school, '建平')
   assert.equal(searches.at(-1).organization, '建平')
   const start = nodes(tree).find(node => node.type === 'button' && /开始.*对练/.test(text(node)))

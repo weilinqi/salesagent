@@ -1,5 +1,6 @@
 import httpx
 from app.services.llm.minimax_fallback import MiniMaxAPIError, credential_error
+from app.services.voice_selection import resolve_voice
 """
 Streaming Pipeline — 把 LLM + TTS 改成流式，句子级切片，逐句推送
 
@@ -472,7 +473,7 @@ async def stream_pipeline(
 
     session_info = session_manager.get_session_info(session_id) or {}
     role_config = session_info.get("role_config", {})
-    selected_voice = role_config.get("voice") or "male-qn-qingse"
+    selected_voice = resolve_voice(role_config, session_info.get("customer_context"))
     customer_type_map = {
         "rational": "analytical", "emotional": "expressive",
         "hesitant": "amiable", "decisive": "assertive",
@@ -514,53 +515,12 @@ async def stream_pipeline(
     full_text = ""
     sentences_emitted: List[str] = []
     audio_chunks_emitted: List[bytes] = []
-    tts_tasks: List[asyncio.Task] = []
     t0 = time.time()
-    monitor_task = None
-    stop_event = asyncio.Event()  # 通知 monitor 退出
     try:
         token_count = 0
         first_token_at = None
         last_visible = ""
         last_text_sent = 0.0
-        # 关键优化：边收 LLM token 边推送 TTS 完成的 audio chunk
-        async def monitor_tts():
-            """在 LLM 还在生成时，实时把已完成的 TTS 推给前端"""
-            while not stop_event.is_set():
-                if not tts_tasks:
-                    # 没任务了，等 LLM 完或 stop
-                    if not llm_streaming:
-                        break
-                    await asyncio.sleep(0.05)
-                    continue
-                # 等任何一个 TTS 任务完成
-                done, pending = await asyncio.wait(
-                    tts_tasks, return_when=asyncio.FIRST_COMPLETED, timeout=0.1
-                )
-                for d in done:
-                    # 防御性：d 可能已被 main task remove（比如 gather 完成时），
-                    # 用 if 保护避免 ValueError
-                    if d in tts_tasks:
-                        tts_tasks.remove(d)
-                    try:
-                        r = d.result()
-                        if r and isinstance(r, (bytes, bytearray)) and len(r) > 0:
-                            audio_chunks_emitted.append(bytes(r))
-                            if websocket_send_binary:
-                                try:
-                                    await websocket_send_binary(bytes(r))
-                                    print(f"[STREAM][T={int((time.time()-t0)*1000):>5}ms] pushed audio chunk ({len(r)} bytes)")
-                                except Exception as e:
-                                    print(f"[STREAM] send_binary error: {e}")
-                    except Exception as e:
-                        print(f"[STREAM] TTS task error: {e}")
-            print(f"[STREAM][T={int((time.time()-t0)*1000):>5}ms] monitor exit, total audio chunks pushed: {len(audio_chunks_emitted)}")
-
-        # 起 monitor（和 LLM 流并行）
-        monitor_task = asyncio.create_task(monitor_tts())
-
-        # 用 M2.7-highspeed（保持全部功能：persona/user_context/history/RAG/emotion 全在）
-        llm_streaming = True
         print(f"[STREAM][T={int((time.time()-t0)*1000):>5}ms] → calling chat_stream (model=M3 + thinking disabled, TTFT 2.6s 实测)")
         # 改用 M3 + thinking disabled — 实测 TTFT 2.6s（之前 M2.7-highspeed 6-10s）
         async for token in minimax.chat_stream(messages, model="MiniMax-M3"):
@@ -587,7 +547,6 @@ async def stream_pipeline(
                     })
                     last_visible = visible
                     last_text_sent = now
-        llm_streaming = False
         end_ms = int((time.time() - t0) * 1000)
         print(f"[STREAM][T={end_ms:>5}ms] ← LLM stream ended, total {token_count} tokens, first_token_at={first_token_at}ms, last_token_at={end_ms}ms")
         # 4. LLM 结束：flush buf 拿到完整内容（不切句，1 句完整 TTS）
@@ -612,28 +571,16 @@ async def stream_pipeline(
                 "content": full_sentence,
                 "timestamp": time.time(),
             })
-            tts_tasks.append(asyncio.create_task(
-                sentence_to_audio_stream(
-                    full_sentence, minimax, emotion, voice_modify,
-                    voice=selected_voice,
-                    on_chunk=websocket_send_binary,
-                )
-            ))
+            # Send one complete MP3 for this turn. Decoding arbitrary MP3
+            # fragments separately causes audible gaps and repeated frames.
+            audio = await sentence_to_audio_stream(
+                full_sentence, minimax, emotion, voice_modify,
+                voice=selected_voice,
+            )
+            if audio:
+                audio_chunks_emitted.append(audio)
         else:
             print(f"[STREAM][T={int((time.time()-t0)*1000):>5}ms] final sentence empty or reasoning-dump, skip")
-        # 关键：让 monitor 自己跑完所有 TTS 后再退出，main 等待 monitor 完成
-        # 而不是 cancel monitor —— 否则 monitor 还在 await send_binary 时被中断
-        # 导致 audio chunk 丢失。
-        if tts_tasks:
-            print(f"[STREAM][T={int((time.time()-t0)*1000):>5}ms] waiting for {len(tts_tasks)} TTS tasks to finish")
-            await asyncio.gather(*tts_tasks, return_exceptions=True)
-            print(f"[STREAM][T={int((time.time()-t0)*1000):>5}ms] all TTS task objects done")
-        # 通知 monitor 退出（不 cancel），等它自己跑完
-        stop_event.set()
-        try:
-            await monitor_task
-        except asyncio.CancelledError:
-            pass
     except Exception as e:
         print(f"[STREAM] LLM error: {e}")
         import traceback
@@ -665,14 +612,6 @@ async def stream_pipeline(
             "knowledge_refs": knowledge_refs,
         }
 
-    finally:
-        stop_event.set()
-        pending = [task for task in [monitor_task, *tts_tasks] if task is not None and not task.done()]
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-
     elapsed_ms = (time.time() - t0) * 1000
     print(f"[STREAM] LLM+sentences in {elapsed_ms:.0f}ms, "
           f"{len(sentences_emitted)} sentences, {len(audio_chunks_emitted)} audio chunks")
@@ -683,22 +622,9 @@ async def stream_pipeline(
     if not clean:
         clean = "".join(sentences_emitted)
 
-    # 6. 为整段合成一个 mp3（给回放用）
-    full_audio_b64 = ""
-    if clean:
-        try:
-            full_audio = await minimax.text_to_speech(
-                text=clean,
-                model="speech-2.8-hd",
-                voice=selected_voice,
-                speed=1.0,
-                format="mp3",
-                emotion=emotion,
-                voice_modify=voice_modify or {},
-            )
-            full_audio_b64 = base64.b64encode(full_audio).decode()
-        except Exception as e:
-            print(f"[STREAM] full TTS failed: {e}")
+    # Reuse the completed streamed MP3 for playback and saved replay. A
+    # second synthesis used to restart the same reply after the first audio.
+    full_audio_b64 = base64.b64encode(audio_chunks_emitted[0]).decode() if audio_chunks_emitted else ""
 
     # 7. 推 ai_streaming_end
     await websocket_send({

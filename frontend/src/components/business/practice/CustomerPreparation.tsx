@@ -84,12 +84,6 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const [topicError, setTopicError] = useState('')
   const [preparingTopics, setPreparingTopics] = useState(false)
   const topicRequest = useRef<AbortController | null>(null)
-  useEffect(() => {
-    setPreparedTopics([])
-    setTopicError('')
-    setPreparingTopics(false)
-    return () => topicRequest.current?.abort()
-  }, [profile, trainingMode])
 
   const suggestions = useRef<{ key: string; scripts: string[] } | null>(null)
   const [message, setMessage] = useState('')
@@ -139,48 +133,32 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   })
   const researchRequest = useRef<AbortController | null>(null)
   const [researchError, setResearchError] = useState('')
+  const canResearch = Boolean(
+    profile.school.trim() || profile.organization.trim() || profile.product.trim() ||
+    profile.grade.trim() || profile.subject.trim() ||
+    (trainingMode === 'price_objection' && (profile.price_brand_a.trim() || profile.price_brand_b.trim()))
+  )
   useEffect(() => {
+    researchRequest.current?.abort()
     setBackground(null)
     setResearchError('')
-    setSearching(false)
-    return () => researchRequest.current?.abort()
-  }, [publicQuery])
-
-  async function research() {
-    researchRequest.current?.abort()
+    setSearching(canResearch)
+    if (!canResearch) return
     const controller = new AbortController()
     researchRequest.current = controller
-    setSearching(true)
-    setResearchError('')
-    try {
-      const { data } = await axios.post<Background>('/api/v1/practice/preparation/background',
-        JSON.parse(publicQuery), { signal: controller.signal, timeout: 75000 })
-      if (!controller.signal.aborted) {
-        setBackground(data)
-        setPreparedTopics([])
+    const timer = setTimeout(async () => {
+      try {
+        const { data } = await axios.post<Background>('/api/v1/practice/preparation/background',
+          JSON.parse(publicQuery), { signal: controller.signal, timeout: 75000 })
+        if (!controller.signal.aborted) setBackground(data)
+      } catch {
+        if (!controller.signal.aborted) setResearchError('公开资料检索失败，仍可使用已填写的信息开始对练。')
+      } finally {
+        if (!controller.signal.aborted) setSearching(false)
       }
-    } catch {
-      if (!controller.signal.aborted) setResearchError('公开资料检索失败，可重试或使用已填写的信息开始对练。')
-    } finally {
-      if (!controller.signal.aborted) setSearching(false)
-    }
-  }
-
-  async function previewTopics() {
-    topicRequest.current?.abort()
-    const controller = new AbortController()
-    topicRequest.current = controller
-    setPreparingTopics(true)
-    setTopicError('')
-    try {
-      const topics = await practiceApi.prepareTopics(preparedForPractice, background || undefined, trainingMode, controller.signal)
-      if (!controller.signal.aborted) setPreparedTopics(topics)
-    } catch {
-      if (!controller.signal.aborted) setTopicError('提问清单加载失败，可重试或直接进入对练。')
-    } finally {
-      if (!controller.signal.aborted) setPreparingTopics(false)
-    }
-  }
+    }, 600)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [publicQuery, canResearch])
 
   async function collect() {
     if (!message.trim() || busy || starting) return
@@ -208,9 +186,32 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   }
 
   const preparedForPractice = isFollowUp ? { ...profile, organization: profile.school, goal: profile.follow_up_expectation } : profile
+  const topicKey = JSON.stringify([trainingMode, preparedForPractice])
+  const canPrepareTopics = isKnown(profile.product) && isKnown(profile.target)
+  useEffect(() => {
+    topicRequest.current?.abort()
+    setPreparedTopics([])
+    setTopicError('')
+    setPreparingTopics(false)
+    if (!canPrepareTopics) return
+    const controller = new AbortController()
+    topicRequest.current = controller
+    const timer = setTimeout(async () => {
+      setPreparingTopics(true)
+      try {
+        const topics = await practiceApi.prepareTopics(preparedForPractice, background || undefined, trainingMode, controller.signal)
+        if (!controller.signal.aborted) setPreparedTopics(topics)
+      } catch {
+        if (!controller.signal.aborted) setTopicError('提问清单暂未生成；仍可直接进入对练。')
+      } finally {
+        if (!controller.signal.aborted) setPreparingTopics(false)
+      }
+    }, 500)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [topicKey, background, canPrepareTopics])
 
   async function start() {
-    if (!ready || starting || searching || preparingTopics) return
+    if (!ready || starting) return
     generation.current++
     request.current?.abort()
     setBusy(false)
@@ -238,7 +239,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     {groups.map(([heading, items]) => <fieldset key={heading} className="rounded-lg border divide-y">
       <legend className="px-2 text-sm font-semibold">{heading}</legend>
       {items.map(([key, label, requirement]) => <label key={key} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start">
-        <span className="text-sm sm:w-44 shrink-0">{label} <span className="text-xs text-gray-400">{requirement}</span></span>
+        <span className="text-sm sm:w-44 shrink-0">{label} <span className={requirement === '必填' ? 'rounded bg-red-50 px-1.5 py-0.5 text-xs font-bold text-red-700 ring-1 ring-inset ring-red-200' : 'text-xs text-gray-400'}>{requirement}</span></span>
         {['price_concern', 'needs', 'history_summary', 'preferences'].includes(key)
           ? <textarea aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} rows={3} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}) }))} placeholder={key === 'price_concern' ? '例如：家长担心单课时费用超过预算' : undefined} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />
           : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}) }))} placeholder={key === 'price_comparison_aspect' ? '例如：单课时价格、课程总价、年费或课时包' : key === 'product' && trainingMode === 'price_objection' ? '例如：高三数学一对一、雅思6.5强化班' : requirement} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />}
@@ -250,8 +251,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     <div id="sales-materials"  className="space-y-4">
     <div className="rounded-lg border p-3">
       <h3 className="font-medium">外部公开资料</h3>
-      <p className="my-2 text-xs text-gray-600">检索使用学校、课程、年级和学科。价格专项还会使用填写的机构和比较口径。</p>
-      <button type="button" disabled={searching || preparingTopics || starting || !(profile.school.trim() || profile.organization.trim() || profile.product.trim() || profile.subject.trim() || profile.grade.trim())} onClick={() => void research()} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">{searching ? '正在检索…' : background ? '更新公开资料' : '检索公开资料'}</button>
+      <p className="my-2 text-xs text-gray-600">{canResearch ? '已根据学校、机构、年级、学科等已知信息自动检索；资料变化后会更新。' : '填写学校、机构、年级、学科或课程后自动检索公开资料。'}</p>
       {researchError && <p role="alert" className="mt-2 text-sm text-amber-700">{researchError}</p>}
     </div>
     {background && <div className="rounded-lg bg-gray-50 p-3 text-sm"><h3 className="font-medium">背景介绍：{background.organization}<span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-normal text-amber-700">外部网络 · 仅供参考</span></h3>{background.digest_version && background.overview && <div className="my-3 rounded bg-white p-3"><h4 className="font-medium">机构背景</h4><p className="mt-1">{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></div>}{!background.overview && background.basic_background && <p className="my-3 rounded bg-white p-3 text-gray-700">{background.basic_background}</p>}{background.digest_version ? background.insights?.length ? <ol className="list-decimal pl-5 space-y-4">{background.insights.map((item, i) => <li key={i}><h4 className="font-medium">{item.title}</h4><p className="mt-1">{item.summary}</p><ul className="mt-2 space-y-1 text-xs">{item.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><span className="text-gray-500"> · {source.date || '日期未提供'}</span></li>)}</ul></li>)}</ol> : <p className="text-gray-500">暂未整理出可核验的公开资料；上方已列出本次情景中的已知信息。</p> : <><div className="mb-3"><h4 className="font-medium">背景概况</h4>{background.overview ? <><p>{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></> : <p className="text-gray-500">暂未查到可靠的背景概况。</p>}</div><ol className="list-decimal pl-5 space-y-3">{background.sources.map((source, i) => <li key={i}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><p>{source.summary}</p><p className="text-xs text-gray-500">{source.topic} · {source.publisher} · {source.date || '日期未提供'}</p></li>)}</ol></>}{background.gaps?.filter(gap => /失败|超时|重试|未完成|不可用/.test(gap)).map((gap, i) => <p key={i} className="mt-2 text-amber-700">{gap}</p>)}<p className="mt-3 text-xs text-gray-500">信息可能不准确或存在时效差异，请仔细甄别，并以来源原文及机构最新公布的信息为准。</p>{background.checked_at && <p className="mt-2 text-xs text-gray-400">查询时间：{new Date(background.checked_at).toLocaleString()}</p>}</div>}
@@ -295,11 +295,8 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     </div>
     <section className="space-y-3 rounded-lg border p-4">
       <h3 className="font-semibold text-gray-900">SPIN 提问清单</h3>
-      <p className="text-sm text-gray-600">根据上方客户资料准备问题，进入对练后可逐项勾选。</p>
-      <button type="button" disabled={!ready || busy || starting || searching || preparingTopics}
-        onClick={() => void previewTopics()} className="rounded-lg border border-primary px-4 py-2 text-sm text-primary disabled:opacity-40">
-        {preparingTopics ? '正在生成问题…' : preparedTopics.length ? '重新生成提问清单' : '生成 SPIN 提问清单'}
-      </button>
+      <p className="text-sm text-gray-600">{canPrepareTopics ? '根据已填写的课程与沟通对象自动准备问题，进入对练后可逐项勾选。' : '填写课程与沟通对象后自动生成提问清单。'}</p>
+      {preparingTopics && <p role="status" className="text-sm text-blue-600">正在生成 SPIN 提问清单…</p>}
       {topicError && <p role="alert" className="text-sm text-amber-700">{topicError}</p>}
       {preparedTopics.length > 0 && <ol className="space-y-2 text-sm">
         {preparedTopics.map(topic => <li key={topic.code}>
@@ -308,9 +305,9 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         </li>)}
       </ol>}
     </section>
-    {trainingMode !== 'full' && preparedForPractice.product.trim() && preparedForPractice.target.trim() && <SalesSuggestions key={trainingMode + JSON.stringify(preparedForPractice)} trainingMode={trainingMode} profile={preparedForPractice} background={background || undefined} onItems={scripts => { const key = JSON.stringify(preparedForPractice); suggestions.current = { key, scripts }; onScriptsChange?.(key, scripts) }} />}
+    {canPrepareTopics && (trainingMode !== 'price_objection' || (isKnown(profile.price_brand_a) && isKnown(profile.price_brand_b) && isKnown(profile.price_comparison_aspect))) && <SalesSuggestions key={trainingMode + JSON.stringify(preparedForPractice)} trainingMode={trainingMode} profile={preparedForPractice} background={background || undefined} onItems={scripts => { const key = JSON.stringify(preparedForPractice); suggestions.current = { key, scripts }; onScriptsChange?.(key, scripts) }} />}
     <p className="text-xs text-gray-500">{isFollowUp ? '回访模拟会基于客户历史与当前进度展开；未填写的信息保持未知。' : trainingMode === 'price_objection' ? '未填资料保持未知。价格模式中客户会持续关注价格顾虑，不编造报价、优惠或竞品价格。' : '未填资料保持未知。模拟设定：客户沟通谨慎、适度追问，依据你的回应调整态度。'}</p>
-    <button type="button" disabled={!ready || starting || searching || preparingTopics} onClick={() => void start()} className="w-full rounded-lg bg-primary p-3 font-medium text-white disabled:opacity-40">{!ready ? '请先补充必填信息' : searching ? '正在检索相关资料…' : starting ? '正在进入对练…' : isFollowUp ? '开始回访对练' : trainingMode === 'price_objection' ? '价格比较已完整，开始对练' : '直接进入对练'}</button>
+    <button type="button" disabled={!ready || starting} onClick={() => void start()} className="w-full rounded-lg bg-primary p-3 font-medium text-white disabled:opacity-40">{!ready ? '请先补充必填信息' : starting ? '正在进入对练…' : isFollowUp ? '开始回访对练' : trainingMode === 'price_objection' ? '价格比较已完整，开始对练' : '直接进入对练'}</button>
     {!ready && <p className="text-sm text-gray-500">还需填写：{missingRequiredLabels.join('、')}。</p>}
   </section>
 }
