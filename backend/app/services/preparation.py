@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import re
+from urllib.parse import urlsplit
 from app.services.preparation_extraction import parse_extraction, extract_explicit_information
 from app.services.llm.minimax_fallback import MiniMaxAPIError
 from datetime import datetime, timezone
@@ -10,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from app.services.llm import get_minimax_service
 from app.services.search import search_via_mcp, SearchUnavailable
-from app.services.school_context import is_school, school_search_name, school_result_matches
+from app.services.school_context import is_school, school_search_name, school_result_matches, school_official_url
 
 LABELS = {
     'customer_name': '客户姓名', 'extras': '客户表格补充信息',
@@ -216,6 +217,13 @@ async def lookup_overview(organization, rows=None, school_context=False):
         score = sum(3 for term in profile_terms if term.casefold() in lowered)
         score += sum(2 for term in authority_terms if term.casefold() in lowered or term.casefold() in url.casefold())
         score += min(len(summary) // 120, 2)
+        if school_context or is_school(organization):
+            host = (urlsplit(url).hostname or '').lower()
+            official_host = (urlsplit(school_official_url(organization)).hostname or '').lower()
+            if official_host and (host == official_host or host.endswith('.' + official_host)):
+                score += 14
+            elif host.endswith(('.gov.cn', '.edu.cn')) or host == 'school.bsedu.org.cn':
+                score += 10
         if any(term in lowered for term in ('招聘', '校招', '招募', '招聘公告', '活动报名')):
             score -= 4
         if score > 0:

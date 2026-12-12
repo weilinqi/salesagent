@@ -1,4 +1,7 @@
 """Education-first school aliases, without guessing a campus from a prefix."""
+import json
+from pathlib import Path
+from functools import lru_cache
 import re
 import unicodedata
 from urllib.parse import urlsplit
@@ -7,12 +10,112 @@ from urllib.parse import urlsplit
 # against school/education-authority pages. Expand exact names, never prefixes.
 SCHOOLS = (
     ("上海市松江二中", ("松二", "松江二中", "松江第二中学"), "https://www.sjez.com/"),
+    ("上海大学附属宝山外国语学校", ("上宝外", "上大宝外", "宝外"),
+     "https://school.bsedu.org.cn/Sdbw/"),
     ("上海市上海中学", ("上中", "上海中学"), "https://www.shs.cn/"),
     ("上海市建平中学", ("建平", "建平中学"), "https://www.jianping.com.cn/"),
     ("华东师范大学第二附属中学松江分校", ("华二松江", "华二松江分校", "华东师大二附中松江分校"),
      "https://www.songjiang.gov.cn/xwzx/001001/20220928/7e87a1c6-fb6d-4169-bd12-853e69582aa2.html"),
     ("复旦大学附属中学", ("复旦附中", "复附"), "https://www.fdfz.cn/"),
+    ("上海外国语大学附属外国语学校松江云间中学", ("上外云间", "上外云间中学"),
+     "https://www.songjiang.gov.cn/shsj_main/cb9cdb33-4c60-4647-8ebf-a49ca09a367c/f77b4dc3-dafe-4050-8391-885ece303736/上海外国语大学附属外国语学校松江云间中学2024年决算公开.pdf"),
+    ("上海民办至德实验学校", ("至德", "至德实验学校"),
+     "https://xxgk.shbsq.gov.cn/article.html?infoid=eec9b5be-5dc8-455f-85f5-62e4567b2d36"),
+    ("上海市实验学校", ("上实", "市实验"), "https://www.ses.pudong-edu.sh.cn/web/shsy/"),
+    ("上海师范大学附属宝山实验学校", ("上师宝师", "上师宝实"),
+     "https://xxgk.shbsq.gov.cn/article.html?infoid=eec9b5be-5dc8-455f-85f5-62e4567b2d36"),
+    ("华东师范大学附属宝山宝杨实验学校", ("杨行中学", "华东师范大学附属杨行中学"),
+     "https://xxgk.shbsq.gov.cn/department.html?infoid=34e1ffe1-f062-45fa-a3ec-9b0266ff1dec"),
+    ("上海市宝山区淞谊实验学校", ("淞谊中学", "宝教院实验", "宝教院实验学校"),
+     "https://www.shanghai.gov.cn/bsqywjy/20250423/497250a7552b43c59fca0a904b1eee82.html"),
+    ("上海市宝山实验学校分校", ("新世纪", "宝钢新世纪", "宝钢新世纪学校"),
+     "https://www.shanghai.gov.cn/bsqywjy/20250423/497250a7552b43c59fca0a904b1eee82.html"),
+    ("上海民办华曜宝山实验学校", ("华二初", "华二宝山实验", "华耀"),
+     "https://www.hybssy.com/Portal/Home/Detail?cateID=a0548705-a07b-4f4d-acb2-f7076b524e88&infoId=78561861-6f77-4deb-a79c-210727699916"),
 )
+
+
+@lru_cache(maxsize=1)
+def _registry():
+    try:
+        data = json.loads(Path(__file__).with_name('baoshan_schools.json').read_text(encoding='utf-8'))
+        return {item['name']: {**item, 'source': item.get('source') or data['source'],
+                               'published': item.get('published') or data['published']}
+                for item in data['schools'] if not item['kind'].startswith('历史')}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def school_registry_entry(value):
+    return _registry().get(normalized_school(value))
+
+
+def _stage(context):
+    context = normalized_school(context)
+    match = re.search(r'(?<!\d)(1[0-2]|[1-9])(?!\d)', context)
+    if re.search(r'高[一二三123]|高中', context) or match and int(match.group()) >= 10:
+        return 'high'
+    if re.search(r'初[一二三123]|初中', context) or match and int(match.group()) >= 7:
+        return 'middle'
+    if re.search(r'小学|[一二三四五六]年级', context) or match:
+        return 'primary'
+    return ''
+
+
+def _stage_fits(candidate, context):
+    stage = _stage(context)
+    if not stage:
+        return True
+    entry = school_registry_entry(candidate)
+    if entry:
+        kind = entry['kind']
+        if stage == 'high':
+            return kind in ('高级中学', '完全中学', '十二年一贯制学校')
+        if stage == 'middle':
+            return kind in ('初级中学', '完全中学', '九年一贯制学校', '十二年一贯制学校')
+        return kind in ('小学', '九年一贯制学校', '十二年一贯制学校')
+    if stage == 'high' and '小学' in candidate:
+        return False
+    if stage != 'primary' and '小学' in candidate:
+        return False
+    return not (stage == 'primary' and '高级中学' in candidate)
+
+
+def _hint_related(hint, candidate):
+    if candidate == school_search_name(hint):
+        return True
+    simplified = re.sub(r'^(上海市?|上海民办|华东师范大学|上海大学|上海师范大学|上海外国语大学)', '', candidate)
+    core = re.sub(r'(中学|小学|学校|实验|附属|提高班|\d+班|的|近|（.*?）|\(.*?\))', '', hint)
+    if len(core) < 2:
+        return False
+    if re.search('.*'.join(map(re.escape, core)), candidate):
+        return True
+    if candidate in _directory_candidates(hint, ''):
+        return True
+    # A one-character typo in a short name still requires overlap and a
+    # registry-backed candidate; this covers 淞宜/淞谊 without inventing schools.
+    return bool(school_registry_entry(candidate) and '淞宜' in core and '淞谊' in candidate)
+
+
+def _directory_candidates(hint, context):
+    core = re.sub(r'（[^）]*）|\([^)]*\)|\s.*$|(?:\d+班|提高班|精英班|平行班|提高|的)$', '', hint)
+    core = core.replace('淞宜', '淞谊').replace('华耀', '华曜')
+    core = re.sub(r'(中学|小学|学校)$', '', core)
+    if len(core) < 2:
+        return []
+    matches = [name for name in _registry() if core in name and _stage_fits(name, context)]
+    def rank(full):
+        local = re.sub(r'^上海(?:市|民办)?(?:宝山区)?', '', full)
+        return (10 if local == core + '学校' or local == core + '中学' or local == core + '小学'
+                else 6 if local.startswith(core) else 1)
+    matches.sort(key=rank, reverse=True)
+    # A generic fragment such as “实验” has no defensible single match.
+    return matches[:3] if len(matches) <= 3 or matches and rank(matches[0]) >= 6 else []
+
+
+def _authority(row):
+    host = (urlsplit(str(row.get('url') or row.get('link') or '')).hostname or '').lower()
+    return host.endswith(('.gov.cn', '.edu.cn', '.org.cn')) or host == 'school.bsedu.org.cn'
 
 
 def normalized_school(value):
@@ -39,6 +142,11 @@ def school_search_name(value):
     return next((full for full, aliases, _ in SCHOOLS if name in (full, *aliases)), name)
 
 
+def school_official_url(value):
+    name = normalized_school(value)
+    return next((url for full, aliases, url in SCHOOLS if name in (full, *aliases)), '')
+
+
 def is_school(value):
     name = normalized_school(value)
     return any(name in (full, *aliases) for full, aliases, _ in SCHOOLS) or bool(re.search(r'学校|中学|小学|大学|高中|[一二三四五六七八九十]中$', name))
@@ -52,6 +160,11 @@ def school_result_matches(name, corpus):
     if not any(term in text for term in ('学校', '中学', '小学', '高中', '初中', '教育局', '教委', '师生', '校长', '招生')):
         return False
     aliases = school_aliases(name)
+    # Once a school has been resolved, a bare two-character nickname is
+    # insufficient evidence: it also appears in unrelated schools/firms.
+    if any(name == full for full, _, _ in SCHOOLS):
+        aliases = [name, *(alias for alias in aliases if len(alias) >= 4 and
+            re.search(r"中学|学校|[一二三四五六七八九十]中$", alias))]
     # Preserve explicit branch qualifiers even when the parent name occurs.
     qualifiers = re.findall(r'(?:松江|浦东|青浦|徐汇|静安|临港|国际部|西校|北校|南校|实验)', normalized_school(name))
     if any(term not in text for term in qualifiers):
@@ -67,30 +180,78 @@ def school_result_matches(name, corpus):
     return False
 
 
-async def resolve_school_name(value, search):
-    """Resolve other abbreviations only from explicit authority alias evidence."""
+async def resolve_school_name(value, search, context=''):
+    """Ask MiniMax for ranked names, search the first guess, then verify fallbacks."""
+    import asyncio
     name = normalized_school(value)
-    known = school_search_name(name)
-    if known != name or is_school(name) or not 2 <= len(name) <= 12:
-        return known
-    try:
-        import asyncio
-        rows = await asyncio.wait_for(search(f'"{name}" 学校 简称 全称 教育局', 6), timeout=10)
-    except Exception:
+    if not 2 <= len(name) <= 50:
+        return ''
+    if school_registry_entry(name) or any(name == full for full, _, _ in SCHOOLS):
         return name
-    candidates = set()
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict):
+    if re.search(r'(?:市|区|县).*(?:中学|小学|学校|高中)$', name):
+        return name
+    registry = _registry()
+    try:
+        from app.services.research_digest import ask_json
+        result = await ask_json(
+            '你是中国教培行业的学校名称识别助手。先根据简称、年级和地区猜测最可能的正式学校全称，'
+            '按概率从高到低返回最多3个候选。输入可能含错字、旧名、班级或地点；要识别学校本体。'
+            '优先选给定教育局学校名录里的现存学校，年级须与办学学段一致。'
+            '同名分校不确定时选本校。无法判断是否是学校时返回空列表。'
+            '只返回 {"candidates":["全称1","全称2"]}；候选是假设，后续会搜索核验。',
+            {'school_hint': name, 'context': str(context)[:200],
+             'baoshan_education_directory': [f"{key}（{item['kind']}）" for key, item in registry.items()]}, 18)
+    except Exception:
+        result = {}
+    guesses = result.get('candidates', []) if isinstance(result, dict) else []
+    if not isinstance(guesses, list):
+        guesses = []
+    candidates = [normalized_school(x) for x in guesses[:3] if isinstance(x, str)]
+    verified = school_search_name(name)
+    if verified != name:
+        candidates.append(verified)
+    candidates.extend(_directory_candidates(name, context))
+    candidates = list(dict.fromkeys(candidates))
+    for candidate in candidates:
+        if not 4 <= len(candidate) <= 70 or candidate == name:
             continue
-        host = (urlsplit(str(row.get('url') or row.get('link') or '')).hostname or '').lower()
-        if not (host.endswith('.gov.cn') or host.endswith('.edu.cn') or host.endswith('.sjedu.cn')):
+        if not re.search(r'中学|小学|学校|高中|大学|[一二三四五六七八九十]中$|中心校$', candidate):
             continue
-        text = normalized_school(str(row.get('title', '')) + '。' + str(row.get('snippet', '')))
-        pattern = r'([\u4e00-\u9fffA-Za-z0-9]{4,50}(?:中学|小学|学校|高中))[（(，,](?:下文|以下)?简称[“"「]?' + re.escape(name) + r'(?:[”"」）)，,。]|$)'
-        match = re.search(pattern, text)
-        if match:
-            candidates.add(match.group(1))
-    return next(iter(candidates)) if len(candidates) == 1 else name
+        fits = _stage_fits(candidate, context) and _hint_related(name, candidate)
+        try:
+            rows = await asyncio.wait_for(
+                search(f'"{candidate}" 学校 官网 教育局 公众号', 8), timeout=12)
+        except Exception:
+            rows = []
+        # Search the model's first guess, then reject it when a documented
+        # old-name relationship identifies a different current school.
+        if not fits or verified != name and candidate != verified:
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            official = (urlsplit(school_official_url(candidate)).hostname or '').lower()
+            host = (urlsplit(str(row.get('url') or row.get('link') or '')).hostname or '').lower()
+            if not _authority(row) and not (official and host == official):
+                continue
+            title = str(row.get('title') or '')
+            corpus = normalized_school(title + '。' + str(row.get('snippet') or ''))
+            if candidate in corpus and school_result_matches(candidate, corpus):
+                return candidate
+            # Search may reveal the school's official spelling or newer name.
+            for part in re.split(r'[|｜—-]', title):
+                formal = normalized_school(part)
+                if (4 <= len(formal) <= 70 and formal.endswith(('学校', '中学', '小学', '高中'))
+                        and _hint_related(name, formal) and _stage_fits(formal, context)
+                        and school_result_matches(formal, corpus)):
+                    return formal
+        # The dated education authority directory itself is usable evidence
+        # when the search provider returns nothing or omits that exact school.
+        if candidate == verified and verified != name:
+            return candidate
+        if school_registry_entry(candidate):
+            return candidate
+    return ''
 
 
 def extract_school(text):

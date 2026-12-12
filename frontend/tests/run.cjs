@@ -8,6 +8,7 @@ require('./practiceModuleNavigation.test.cjs')
 require('./followUpArchiveScope.test.cjs')
 require('./pendingReview.test.cjs')
 require('./schoolPreparation.test.cjs')
+require('./autoPreparation.test.cjs')
 require('./backendProxy.test.cjs')
 
 require('./chatMessageIdentity.test.cjs')
@@ -16,3 +17,4 @@ require('./suggestionsVisibility.test.cjs')
 require('./practiceConsistency.test.cjs')
 
 require('./audioPause.test.cjs')
+require('./defaultVoice.test.cjs')

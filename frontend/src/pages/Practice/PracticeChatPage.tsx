@@ -508,13 +508,9 @@ const PracticeChatPage = () => {
     console.log('WebSocket disconnected')
   }, [])
 
-  const { isConnected, isConnecting, connectionError, reconnect, sendMessage: wsSendMessage, sendStopPlayback, sendVoiceStart, sendVoiceEnd, sendAudioChunk } = useWebSocket({
+  const { isConnected, isConnecting, connectionError, reconnect, sendMessage: wsSendMessage, sendStopPlayback } = useWebSocket({
     url: wsUrl,
     onMessage: handleMessage,
-    onAudioChunk: (chunk) => {
-      // Play audio immediately when received
-      audioStream.playChunk(chunk, currentAIMessageIdRef.current || undefined)
-    },
     onConnected: handleConnected,
     onDisconnected: handleDisconnected
   })
@@ -771,9 +767,6 @@ const PracticeChatPage = () => {
             messages={messages_}
             customerLabel={[speaker, role].filter(Boolean).join(' · ') || 'AI客户'}
             onSendMessage={handleSendMessage}
-            onVoiceStart={sendVoiceStart}
-            onVoiceEnd={sendVoiceEnd}
-            onAudioChunk={sendAudioChunk}
             onStopPlayback={handleStopPlayback}
             onPlayAudio={playMessageAudio}
             isDisabled={currentSession?.status === 'completed' || isEndingDeal}

@@ -31,6 +31,13 @@ function Wait-ForPort {
   throw "$ServiceName did not start within 20 seconds."
 }
 
+function Get-LocalListenerProcess {
+  param([int]$Port)
+  $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $listener) { return $null }
+  return Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
+}
+
 if (-not (Test-Path -LiteralPath $python)) {
   throw "Backend Python was not found: $python"
 }
@@ -39,9 +46,17 @@ if (-not (Test-Path -LiteralPath (Join-Path $frontendDir 'node_modules'))) {
   throw 'Frontend dependencies are missing. Run npm.cmd install in the frontend folder first.'
 }
 
+${backendProcess} = Get-LocalListenerProcess -Port 8002
+if ($backendProcess -and $backendProcess.CommandLine -notmatch '(?:^|\s)--reload(?:\s|$)') {
+  Stop-Process -Id $backendProcess.ProcessId -Force
+  for ($attempt = 0; $attempt -lt 40 -and (Test-LocalPort -Port 8002); $attempt++) {
+    Start-Sleep -Milliseconds 250
+  }
+}
+
 if (-not (Test-LocalPort -Port 8002)) {
   Start-Process -FilePath $python -WorkingDirectory $backendDir -WindowStyle Hidden -ArgumentList @(
-    '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8002'
+    '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8002', '--reload'
   )
   Wait-ForPort -Port 8002 -ServiceName 'Backend service'
 }

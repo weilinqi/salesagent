@@ -15,6 +15,7 @@ import customerTableApi from '../../api/customerTables'
 import CustomerPicker, { type CustomerRowRef } from '../../components/business/practice/CustomerPicker'
 
 import VoiceSelector, { VOICE_OPTIONS } from '../../components/business/practice/VoiceSelector'
+import { defaultVoiceForProfile } from '../../components/business/practice/defaultVoice'
 import CustomerPreparation, { PreparationProfile, Background, restoreProfile } from '../../components/business/practice/CustomerPreparation'
 
 type Step = 'select' | 'configure'
@@ -124,6 +125,7 @@ const PracticePage = () => {
   const [showVoiceSelector, setShowVoiceSelector] = useState(false)
   const [preparationRevision, setPreparationRevision] = useState(0)
   const [loadingRow, setLoadingRow] = useState(false)
+  const effectiveVoice = selectedRoleConfig?.voice || defaultVoiceForProfile(draft)
   const moduleTitle = trainingMode === 'follow_up' ? '回访与跟进' : trainingMode === 'rejection' ? '拒绝挽回' : trainingMode === 'price_objection' ? '价格异议处理' : '完整销售对练'
   const moduleProfileHistory = profileHistory.filter(entry => entry.trainingMode === trainingMode)
   const [currentStep, setCurrentStep] = useState<Step>('select')
@@ -225,7 +227,7 @@ const PracticePage = () => {
     setIsStarting(true)
     setStartError(null)
     try {
-      if (!selectedRoleConfig) setRoleConfig({ position_level: 'middle', personality: 'rational', decision_style: 'value_oriented', voice: 'male-qn-qingse' })
+      if (!selectedRoleConfig) setRoleConfig({ position_level: 'middle', personality: 'rational', decision_style: 'value_oriented', voice: defaultVoiceForProfile(profile) })
       await startSession({
         preparedTopics,
         customerContext: { training_mode: trainingMode, follow_up: trainingMode === 'follow_up', industry: profile.industry, scale: profile.scale, pain_points: profile.needs.split(/[；;\n]/).map(pain => pain.trim()).filter(Boolean), preparation: profile, preparation_background: background },
@@ -388,7 +390,7 @@ const PracticePage = () => {
                     onClick={() => setShowVoiceSelector(true)}
                     className="rounded-lg bg-violet-600 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-violet-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700"
                   >
-                    AI 声线选择：{VOICE_OPTIONS.find(item => item.id === (selectedRoleConfig?.voice || 'male-qn-qingse'))?.name || '默认男声'}
+                    AI 声线选择：{VOICE_OPTIONS.find(item => item.id === effectiveVoice)?.name || '默认男声'}
                   </button>
                   <button type="button" disabled={isStarting} onClick={handleReset}
                     className="text-sm text-gray-500 hover:text-gray-700"
@@ -455,10 +457,10 @@ const PracticePage = () => {
             {showVoiceSelector && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="AI 声线选择">
               <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
                 <div className="mb-5 flex items-center justify-between gap-4">
-                  <div><h3 className="text-xl font-semibold text-gray-900">AI 声线选择</h3><p className="mt-1 text-sm text-gray-500">仅用于当前这场对练；开启新对练会恢复默认男声。</p></div>
+                  <div><h3 className="text-xl font-semibold text-gray-900">AI 声线选择</h3><p className="mt-1 text-sm text-gray-500">仅用于当前这场对练；新对练会根据客户身份选择默认声线。</p></div>
                   <button type="button" onClick={() => setShowVoiceSelector(false)} className="rounded-lg px-3 py-2 text-gray-500 hover:bg-gray-100" aria-label="关闭声线选择">关闭</button>
                 </div>
-                <VoiceSelector selectedVoice={selectedRoleConfig?.voice || 'male-qn-qingse'} onChange={handleVoiceChange} />
+                <VoiceSelector selectedVoice={effectiveVoice} onChange={handleVoiceChange} />
               </div>
             </div>}
             {followUpArchiveUrl && <div role="dialog" aria-modal="true" aria-label="回访纪要 PDF" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6">

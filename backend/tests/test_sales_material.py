@@ -44,6 +44,20 @@ class MaterialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['sources'][0]['date'], '2026-09-01')
         self.assertIn('mp.weixin.qq.com', result['sources'][0]['publisher'])
 
+    async def test_high_one_search_keeps_gaokao_scope_but_rejects_unrelated_results(self):
+        rows = [
+            dict(title='高三数学高考考查方向', snippet='高考数学课程标准规定考查函数与几何，覆盖高中阶段。', url='https://edu.example.gov.cn/gaokao'),
+            dict(title='初中数学中考考查方向', snippet='中考数学考查代数与几何。', url='https://edu.example.gov.cn/zhongkao'),
+            dict(title='高中英语高考考查方向', snippet='高考英语考查阅读与写作。', url='https://edu.example.gov.cn/english'),
+        ]
+        async def search(query, _count):
+            return rows if '高考' in query else []
+        with patch('app.services.sales_material.search_via_mcp', new=search):
+            result = await research('', '数学课', '数学', '高一学生', 'full', admissions=True)
+        exam_sources = [s for s in result['sources'] if s['topic'] == '升学考试考查方向']
+        self.assertEqual(len(exam_sources), 1)
+        self.assertEqual(exam_sources[0]['url'], rows[0]['url'])
+
     async def test_company_background_accepts_common_alias_without_fixed_profile_terms(self):
         rows = [dict(title='海底捞', snippet='海底捞以火锅餐饮服务为主要业务，并持续拓展门店。',
                      url='https://www.haidilao.com/about')]

@@ -95,7 +95,7 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       id: 'prepare-spin',
       title: '把 SPIN 问题带进对话',
       useCase: '在完整销售对练中，按客户情况准备本次要问的问题。',
-      steps: ['填写产品、对象和练习目标', '点击“生成 SPIN 提问清单”', '进入对练，在侧栏勾选已问问题'],
+      steps: ['填写产品、对象和练习目标', '课程和对象齐备后自动生成 SPIN 提问清单', '进入对练，在侧栏勾选已问问题'],
       result: '对练沿用准备时看到的清单。',
       kind: 'report',
       sample: {
@@ -151,7 +151,7 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       title: '查看销售资料、参考话术后开始对练',
       useCase: '在进入对练前，先查看系统生成的销售资料，再决定是否采用推荐的沟通切入点。',
       prerequisite: '客户情景和必填信息已整理完成。',
-      steps: ['按需检索外部公开资料，预览或下载准备资料 PDF', '生成 SPIN 提问清单，或直接进入对练', '从对话内的资料面板打开本次准备 PDF'],
+      steps: ['填写学校或课程后自动检索公开资料，预览或下载准备资料 PDF', '查看自动生成的 SPIN 提问清单和参考话术，进入对练', '从对话内的资料面板打开本次准备 PDF'],
       result: '进入实时对练，AI 客户会以已填写的情景和资料为背景开始回应。',
       kind: 'bubble',
       sample: {

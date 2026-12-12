@@ -49,14 +49,13 @@ export default function SalesSuggestions({ profile, background, onItems, trainin
   const [items, setItems] = useState<SuggestionItem[]>(() => localSuggestions(trainingMode, profile))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [attempt, setAttempt] = useState(0)
+  const [attempt, setAttempt] = useState(1)
   const reportItems = useRef(onItems)
   reportItems.current = onItems
   useEffect(() => { reportItems.current?.(items.map(item => item.speech)) }, [items])
   const history = useRef<SuggestionItem[]>([])
   const payload = JSON.stringify({ training_mode: trainingMode, profile, background: background || {} })
   useEffect(() => {
-    if (attempt === 0) return
     const controller = new AbortController()
     setBusy(true); setError('')
     axios.post('/api/v1/practice/preparation/suggestions', { ...JSON.parse(payload), previous: history.current }, { signal: controller.signal, timeout: 30000 })
@@ -78,6 +77,6 @@ export default function SalesSuggestions({ profile, background, onItems, trainin
       <h4 className="text-sm font-semibold text-blue-900">{item.title}</h4>
       <p className="mt-2 text-sm leading-relaxed text-gray-800">{item.speech}</p>
     </article>)}</div>
-    <button type="button" disabled={busy} onClick={() => setAttempt(n => n + 1)} className="rounded-full border border-blue-200 px-3 py-1 text-xs text-blue-700 disabled:opacity-50">{busy ? '正在生成…' : attempt ? '更多角度' : '生成针对性话术'}</button>
+    <button type="button" disabled={busy} onClick={() => setAttempt(n => n + 1)} className="rounded-full border border-blue-200 px-3 py-1 text-xs text-blue-700 disabled:opacity-50">{busy ? '正在生成…' : '更多角度'}</button>
   </section>
 }

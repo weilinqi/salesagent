@@ -5,7 +5,7 @@
  *
  * Voice Categories:
  * - Chinese Male: Reliable Executive (稳重高管)
- * - Chinese Female: News Anchor (新闻主播), Lyrical (抒情)
+ * - Chinese Female: Mature Woman (成熟女性), News Anchor (新闻女声)
  * - English: Various voices for different character types
  */
 import { useState } from 'react'
@@ -13,6 +13,14 @@ import { useState } from 'react'
 // MiniMax TTS voice definitions
 export const VOICE_OPTIONS = [
   // Chinese voices
+  {
+    id: 'female-chengshu',
+    name: '成熟女性',
+    description: '自然成熟的普通话女性声线',
+    language: 'zh',
+    gender: 'female',
+    recommendedFor: []
+  },
   {
     id: 'Chinese (Mandarin)_Reliable_Executive',
     name: '稳重高管',
@@ -31,10 +39,10 @@ export const VOICE_OPTIONS = [
   },
   {
     id: 'Chinese (Mandarin)_Lyrical_Voice',
-    name: '抒情女声',
-    description: '温和抒情的女性声音',
+    name: '抒情男声',
+    description: '抒情风格的男性声音',
     language: 'zh',
-    gender: 'female',
+    gender: 'male',
     recommendedFor: ['junior', 'hesitant', 'relationship_oriented']
   },
   {

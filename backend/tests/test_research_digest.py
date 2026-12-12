@@ -14,6 +14,21 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(p[2] == '松江二中' for p in plans))
         self.assertFalse(any(p[0] == '学而思' for p in plans))
 
+    def test_exam_plan_follows_school_stage_and_keeps_subject(self):
+        high = make_plans(dict(customer='', seller='', product='数学课', need='', target='高一学生', subject='数学'))
+        self.assertTrue(any(p[0] == '通用课程参考' and '高一' in p[1] for p in high))
+        self.assertTrue(any(p[0] == '升学考试考查方向' and '高考' in p[1] and '数学' in p[1] for p in high))
+        middle = make_plans(dict(customer='', seller='', product='英语课', need='', target='初二学生', subject='英语'))
+        self.assertTrue(any(p[0] == '升学考试考查方向' and '中考' in p[1] and '英语' in p[1] for p in middle))
+        primary = make_plans(dict(customer='', seller='', product='数学课', need='', target='小学五年级', subject='数学'))
+        self.assertFalse(any(p[0] == '升学考试考查方向' for p in primary))
+
+    def test_numeric_education_grade_adds_current_year_and_entrance_exam(self):
+        plans = make_plans(dict(customer='淞谊中学', seller='', product='数学课',
+                                need='数学', target='8', subject='数学'))
+        self.assertTrue(any(p[0] == '通用课程参考' and '初二' in p[1] for p in plans))
+        self.assertTrue(any(p[0] == '升学考试考查方向' and '中考' in p[1] for p in plans))
+
     async def test_digest_bound_and_citations_resolved_from_evidence(self):
         sources = [dict(title='课程体系', summary='高二数学课程大纲', url='https://example.org/a'),
                    dict(title='课程介绍', summary='数学模块', url='https://example.org/b')]

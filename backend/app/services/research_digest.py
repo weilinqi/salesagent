@@ -62,6 +62,15 @@ def make_plans(roles):
     customer, seller, product = (roles.get(k, '') for k in ('customer', 'seller', 'product'))
     context = ' '.join(roles.get(k, '') for k in ('target', 'need'))[:160]
     subjects = [s for s in ('数学', '英语', '语文', '物理', '化学', '生物') if s in product or s in roles.get('subject', '')]
+    if subjects or is_school(customer):
+        grade_names = dict(zip(
+            map(str, range(1, 13)),
+            ('小学一年级', '小学二年级', '小学三年级', '小学四年级',
+             '小学五年级', '小学六年级', '初一', '初二', '初三',
+             '高一', '高二', '高三')))
+        grade = grade_names.get(roles.get('target', '').strip())
+        if grade:
+            context = ' '.join((grade, roles.get('need', '')))[:160]
     scope = ' '.join(subjects) or product
     plans = []
     if customer:
@@ -70,6 +79,15 @@ def make_plans(roles):
         plans.append(('机构背景', f'"{query_name}" ' + ('学校 官网 教育局 学校简介 办学 校史' if education else '简介 培养方向 主营业务'), customer, []))
         plans.append(('课程大纲' if subjects else '相关业务与需求',
                       f'"{query_name}" {scope} {context} ' + ('学校 课程体系 教学大纲 学习要求' if education else '业务场景 发展方向'), customer, subjects))
+        if education:
+            plans.append(('学校动态与公众号', f'"{query_name}" {scope} 学校 课程 校园 site:mp.weixin.qq.com', customer, subjects))
+    stage = ('高考' if re.search(r'高[一二三123]|高中[一二三123]年级', context)
+             else '中考' if re.search(r'初[一二三123]|初中[一二三123]年级', context) else '')
+    if stage:
+        exam_scope = ' '.join(subjects) if subjects else '考试科目'
+        plans.append(('升学考试考查方向',
+                      f'{stage} {exam_scope} 考试范围 考查方向 课程标准 教育考试院',
+                      '', subjects))
     if product:
         anchor = seller or product
         plans.append(('课程衔接' if subjects else '产品适配',
@@ -123,6 +141,7 @@ async def summarize(roles, evidence):
             '返回 {"items":[{"title":"方面小标题","summary":"1—2句概括，最多180字",'
             '"source_ids":[0,1],"caveat":"冲突/日期或适用范围提示，没有则空"}]}。'
             '每条代表不同方面，合并同类多篇资料。教育场景优先机构背景、普遍课程大纲、学习要求、产品课程衔接与适配方式。'
+            '若证据包含升学考试考查方向，应单列中考或高考的考查范围与方向，并与学生当前年级学习内容区分；高一、高二可参考高考范围，但不得说成当前年级全部教学内容。'
             '不要列举具体授课老师、个人履历、单次活动、评论、琐碎课时。不要堆砌文章标题。'
             '只能概括提供的证据，用source_ids引用支持这条概括的全部资料。不得生成链接、额外事实、提分承诺或销售建议。'
             '地区通用要求不能当成学校特有安排；产品宣传需标为机构介绍，不当成已验证效果。'

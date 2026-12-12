@@ -41,6 +41,7 @@ from app.core.security import get_current_user, get_user_id_from_token
 from app.services.audio.files import convert_audio_to_pcm, purge_debug_audio
 from sqlalchemy import text
 from app.services.llm import get_minimax_service
+from app.services.voice_selection import resolve_voice
 from app.services.knowledge.service import get_knowledge_service
 from app.services.audio.backchannel import backchannel_manager
 
@@ -784,7 +785,7 @@ async def _init_persona_and_first_message(websocket, session_id: str,
             audio_bytes = await minimax.text_to_speech(
                 text=first_text_with_tags,
                 model="speech-2.8-hd",
-                voice=role_config.get("voice") or "male-qn-qingse",
+                voice=resolve_voice(role_config, session_info.get("customer_context")),
                 speed=1.0,
                 volume=1.0,
                 pitch=1.0,
@@ -995,7 +996,7 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
             print(f"[Realtime] starting voice chat...")
             final_text = await svc.realtime_voice_chat(
                 pcm_source(), on_text_delta, on_audio_delta,
-                voice=role_config.get('voice') or 'male-qn-qingse',
+                voice=resolve_voice(role_config, customer_context),
                 system_instruction='你扮演客户李总，45岁制造业总经理。简短的回复1-2句话。',
             )
             print(f"[Realtime] done, final: {final_text!r}")
