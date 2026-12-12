@@ -2,6 +2,7 @@
 import json
 import re
 from app.services.school_context import extract_school
+from app.services.learner_details import confirmed_grade, fill_contact_details
 
 ALIASES = {
     'student_name': ['student_name', '学生姓名', '学员姓名'],
@@ -70,13 +71,25 @@ def extract_explicit_information(message):
         result['school'] = school_name
         result['organization'] = school_name
     clauses = re.split(r'[,，;；。\n]+', message)
+    grades = []
     for clause in clauses:
         clause = clause.strip()
+        contact = re.sub(r'^(?:沟通联系人|家长联系人|联系人)(?:是|为|[:：])\s*', '', clause)
+        candidate = {'customer_name': contact}
+        fill_contact_details(candidate)
+        if candidate.get('student_name'):
+            result.setdefault('customer_name', contact)
+        grade_phrase = re.fullmatch(r'(?:孩子|学生|学员)?(?:目前|现在|今年)?(?:就读于|就读|在读|读|上)?'
+                                    r'(小学|初中|高中)?([一二三四五六七八九十\d]{1,3}年级|初[一二三]|高[一二三])', clause)
+        if grade_phrase:
+            grades.append(''.join(grade_phrase.groups(default='')))
         for key, aliases in ALIASES.items():
             for alias in aliases:
                 match = re.match(re.escape(alias) + r'\s*[:：]\s*(.+)$', clause)
                 if match:
                     result[key] = match[1].strip()[:1000]
+                    if key == 'grade':
+                        grades.append(result[key])
         product = re.match(r'^(?:我(?:想|要|准备)?|我们(?:想|要|准备)?)?(?:推销|销售|介绍)(?!对象)(?:的产品是|的是)?\s*(.+)$', clause)
         if product:
             result.setdefault('product', product[1].strip())
@@ -109,4 +122,6 @@ def extract_explicit_information(message):
             result.setdefault('price_concern', concern[1].strip())
     if re.search(r'(数学|英语|语文|物理|化学).*(课|辅导)', result.get('product', '')):
         result.setdefault('industry', '教育培训')
+    if grades:
+        result['grade'] = confirmed_grade(*grades)
     return {key: value[:1000] for key, value in result.items()}

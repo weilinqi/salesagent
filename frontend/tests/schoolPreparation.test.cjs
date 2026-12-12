@@ -1,6 +1,23 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { harness, reply, settle } = require('./runtime.cjs')
+
+test('restored and manually entered contacts fill only supported learner details', () => {
+  const h = harness()
+  const { restoreProfile, default: Page } = h.load('components/business/practice/CustomerPreparation')
+  const old = restoreProfile({ customer_name: '张牧诺爸爸', target: '学生家长', grade: '4；小学' })
+  assert.deepEqual([old.target, old.student_name, old.grade], ['学生爸爸', '张牧诺', '小学四年级'])
+  const plain = restoreProfile({ customer_name: '张女士', grade: '4', organization: '上宝外' })
+  assert.deepEqual([plain.target, plain.student_name, plain.grade], ['学生家长', '', '4'])
+  assert.equal(restoreProfile({ customer_name: "Alice's mom", student_name: '艾丽丝' }).student_name, '艾丽丝')
+  const render = () => h.render(() => Page({ initialProfile: {}, trainingMode: 'full' }))
+  const input = (tree, label) => nodes(tree).find(node => node.props['aria-label'] === label)
+  input(render(), '沟通联系人').props.onChange({ target: { value: '张牧诺妈妈' } })
+  input(render(), '沟通联系人').props.onBlur()
+  const tree = render()
+  assert.equal(input(tree, '沟通对象身份').props.value, '学生妈妈')
+  assert.equal(input(tree, '学生姓名').props.value, '张牧诺')
+})
 function nodes(tree) {
   if (!tree || typeof tree !== 'object') return []
   return Array.isArray(tree) ? tree.flatMap(nodes) : [tree, ...nodes(tree.props?.children)]
