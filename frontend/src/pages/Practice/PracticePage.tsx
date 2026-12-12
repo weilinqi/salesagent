@@ -28,6 +28,10 @@ type PracticeProfileHistoryEntry = {
 
 const PROFILE_HISTORY_LIMIT = 20
 
+function historyName({ profile }: PracticeProfileHistoryEntry) {
+  return profile.customer_name || profile.student_name || profile.organization || profile.target || profile.product || '未命名对象'
+}
+
 function limitProfileHistory(entries: PracticeProfileHistoryEntry[]) {
   const counts: Partial<Record<PracticeProfileHistoryEntry['trainingMode'], number>> = {}
   const seen = new Set<string>()
@@ -121,6 +125,7 @@ const PracticePage = () => {
   const [trainingMode, setTrainingMode] = useState<'full' | 'rejection' | 'price_objection' | 'follow_up'>(isFollowUp ? 'follow_up' : 'full')
   const [draft, setDraft] = useState<Partial<PreparationProfile>>(initialProfile)
   const [profileHistory, setProfileHistory] = useState<PracticeProfileHistoryEntry[]>([])
+  const restoredHistory = useRef<PreparationProfile | null>(null)
   const [showProfileHistory, setShowProfileHistory] = useState(false)
   const [showVoiceSelector, setShowVoiceSelector] = useState(false)
   const [preparationRevision, setPreparationRevision] = useState(0)
@@ -131,6 +136,21 @@ const PracticePage = () => {
   const [currentStep, setCurrentStep] = useState<Step>('select')
   const [isStarting, setIsStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
+
+  function deleteHistory(entry: PracticeProfileHistoryEntry) {
+    if (!window.confirm(`确定删除「${historyName(entry)}」的这条历史填写吗？`)) return
+    try {
+      const key = profileHistoryKey(user?.id)
+      const stored: unknown = JSON.parse(localStorage.getItem(key) || '[]')
+      if (!Array.isArray(stored)) throw new Error('Invalid history')
+      const remaining = stored.filter(item => item?.id !== entry.id || item?.trainingMode !== trainingMode)
+      localStorage.setItem(key, JSON.stringify(remaining))
+      setProfileHistory(readProfileHistory(user?.id))
+      setStartError(null)
+    } catch {
+      setStartError('删除历史填写失败，请重试。')
+    }
+  }
 
   useEffect(() => {
     fetchScenarios()
@@ -240,8 +260,8 @@ const PracticePage = () => {
           practice_goals: [profile.goal],
         },
       })
-      const editedHistory = draftOrigin === 'history' && !moduleProfileHistory.some(entry =>
-        JSON.stringify(restoreProfile(entry.profile)) === JSON.stringify(restoreProfile(profile)))
+      const editedHistory = draftOrigin === 'history' &&
+        JSON.stringify(restoredHistory.current) !== JSON.stringify(restoreProfile(profile))
       if (!customerRow && (draftOrigin === 'manual' || editedHistory)) {
         setProfileHistory(saveProfileHistory(user?.id, profile, trainingMode))
       }
@@ -427,23 +447,27 @@ const PracticePage = () => {
                         <li key={entry.id} className="flex flex-col gap-3 rounded-lg border bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
                           <div className="min-w-0">
                             <p className="truncate text-sm font-medium text-gray-900">
-                              {entry.profile.customer_name || entry.profile.student_name || entry.profile.organization || entry.profile.target || entry.profile.product || '未命名对象'}
+                              {historyName(entry)}
                             </p>
                             <p className="mt-1 truncate text-xs text-gray-600">
                               {entry.profile.target || entry.profile.product}
                             </p>
                             <p className="mt-1 text-xs text-gray-400">{new Date(entry.createdAt).toLocaleString()}</p>
                           </div>
-                          <button
-                            type="button"
-                            disabled={isStarting}
-                            onClick={() => {
-                              changeDraft(restoreProfile(entry.profile), 'history')
-                            }}
-                            className="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
-                          >
-                            一键使用
-                          </button>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button type="button" disabled={isStarting} onClick={() => {
+                              const profile = restoreProfile(entry.profile)
+                              restoredHistory.current = profile
+                              changeDraft(profile, 'history')
+                            }} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700">
+                              填入
+                            </button>
+                            <button type="button" disabled={isStarting} onClick={() => deleteHistory(entry)}
+                              aria-label={`删除「${historyName(entry)}」的历史填写`}
+                              className="rounded-lg px-3 py-2 text-sm text-red-600 hover:bg-red-50">
+                              删除
+                            </button>
+                          </div>
                         </li>
                       ))}
                     </ul>

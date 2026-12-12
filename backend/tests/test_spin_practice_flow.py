@@ -91,7 +91,7 @@ class SpinPracticeFlowTests(unittest.TestCase):
         result = self.client.get(endpoint)
         self.assertEqual(result.status_code, 200, result.text)
         p = result.json()["profile"]
-        self.assertEqual((p["customer_name"], p["student_name"], p["target"]), ("王晨爸爸", "王晨", "学生家长"))
+        self.assertEqual((p["customer_name"], p["student_name"], p["target"]), ("王晨爸爸", "王晨", "学生爸爸"))
         self.assertEqual((p["product"], p["enrolled_course"], p["enrollment_intent"]), ("", "无", "暂无报名意向"))
         self.assertEqual((p["needs"], p["history_summary"]), ("应用题读题困难", "先参加校内答疑"))
         self.assertNotIn("表内联系方式", str(p))

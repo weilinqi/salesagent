@@ -3,14 +3,15 @@ import re
 
 from app.services.sales_participants import CUSTOMER_NAME_HEADERS, is_salesperson_column, customer_name_from_columns
 from app.services.preparation import PreparationProfile
+from app.services.learner_details import confirmed_grade, fill_contact_details
 
 
 # An enrolled course, an intention and the course being offered are separate facts.
 HEADERS = {
     "customer_name": (*CUSTOMER_NAME_HEADERS, "客户"),
     "student_name": ("学生姓名", "学员姓名", "学生", "学员"),
-    "target": ("沟通对象", "服务对象", "客户身份", "身份", "职务", "角色", "与学生关系"),
-    "grade": ("年级", "所在年级", "就读年级", "学段"),
+    "target": ("沟通对象", "沟通对象身份", "服务对象", "客户身份", "身份", "职务", "角色", "与学生关系"),
+    "grade": ("年级", "所在年级", "就读年级", "学生年级", "学段", "就读学段", "学生学段", "教育阶段", "学段/年级", "学段／年级"),
     "subject": ("学科", "科目", "意向学科", "需求学科", "薄弱学科"),
     "school": ("学校", "客户学校", "就读学校", "所在学校", "学生学校", "孩子学校"),
     "organization": ("学校", "所在学校", "就读学校", "校区", "所在校区", "所属机构", "机构", "客户机构", "公司", "关联公司", "关联机构"),
@@ -31,7 +32,6 @@ FIELD_BY_HEADER = {header: field for field, headers in HEADERS.items() for heade
 def enrollment_profile(columns, cells, uncertain=()):
     pending = {item.get("column_key") for item in uncertain if not item.get("reviewed")}
     values, extras = {}, []
-    contact_role = ""
     for column in columns:
         key = column["key"]
         value = str(cells.get(key) or "").strip()
@@ -51,18 +51,17 @@ def enrollment_profile(columns, cells, uncertain=()):
             entries = values.setdefault(field, [])
             if value not in entries:
                 entries.append(value)
-            if field == "customer_name" and (any("家长" in name for name in labels) or re.search("爸爸|妈妈|父亲|母亲", value)):
-                contact_role = "学生家长"
         else:
             extras.append(f"{label}：{value}")
     profile = {field: "；".join(items)[:1000] for field, items in values.items()}
+    profile["grade"] = confirmed_grade(*values.get("grade", []))
     if len(values.get("customer_name", [])) > 1:
         reviewed = [column for column in columns if column["key"] not in pending]
         profile["customer_name"] = customer_name_from_columns(reviewed, cells) or values["customer_name"][0]
-    if not profile.get("customer_name") and profile.get("student_name"):
+    if not profile.get("customer_name") and profile.get("student_name") and profile.get("target") in ("学生", "学生本人"):
         profile["customer_name"] = profile["student_name"]
-        contact_role = "学生"
     if profile.get("school"):
         profile.setdefault("organization", profile["school"])
-    profile.setdefault("target", contact_role)
+    profile.setdefault("target", "学生家长")
+    fill_contact_details(profile)
     return PreparationProfile(**profile, industry="教育培训", extras="；".join(extras)[:1000])
