@@ -138,3 +138,32 @@ test('history keeps legacy manual entries for each module and excludes old table
     button(tree, '返回选择模块').props.onClick()
   }
 })
+
+test('deleting an applied history entry preserves the draft and other modules without re-saving it on start', async t => {
+  const app = setup(undefined, null)
+  const target = { id: 'one', createdAt: new Date().toISOString(), trainingMode: 'full', profile: profile('学生甲') }
+  const other = { ...target, trainingMode: 'follow_up' }
+  localStorage.setItem(historyKey, JSON.stringify([target, other]))
+  const originalWindow = global.window
+  t.after(() => { global.window = originalWindow })
+  let confirmed = false
+  global.window = { confirm: message => { assert.ok(message.includes('学生甲')); return confirmed } }
+  let tree = await app.render()
+  nodes(tree).find(node => node.type === 'button' && text(node).startsWith('完整销售对练')).props.onClick()
+  tree = await app.render()
+  button(tree, '历史填写').props.onClick()
+  tree = await app.render()
+  button(tree, '填入').props.onClick()
+  tree = await app.render()
+  button(tree, '历史填写').props.onClick()
+  tree = await app.render()
+  button(tree, '删除').props.onClick()
+  assert.deepEqual(JSON.parse(localStorage.getItem(historyKey)), [target, other])
+  confirmed = true
+  button(tree, '删除').props.onClick()
+  tree = await app.render()
+  assert.ok(text(tree).includes('本模块暂无手动填写记录'))
+  assert.deepEqual(form(tree).initialProfile, target.profile)
+  await form(tree).onStart(target.profile)
+  assert.deepEqual(JSON.parse(localStorage.getItem(historyKey)), [other])
+})

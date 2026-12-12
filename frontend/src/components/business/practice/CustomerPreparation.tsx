@@ -33,6 +33,26 @@ const empty: PreparationProfile = {
   customer_name: '', school: '', history_summary: '', current_progress: '', follow_up_expectation: '', extras: '',
 }
 
+function contactDetails(contact: string) {
+  const father = /爸爸|父亲|爸$|\b(?:dad|father)\b/i.test(contact)
+  const mother = /妈妈|母亲|妈$|\b(?:mom|mum|mother)\b/i.test(contact)
+  const target = father === mother ? '学生家长' : father ? '学生爸爸' : '学生妈妈'
+  const name = contact.trim().match(/^([\u3400-\u9fff]{2,4}?|[A-Za-z]+(?:[ -][A-Za-z]+){0,2}?)(?:的|['’]s)?\s*(?:爸爸|妈妈|父亲|母亲|家长|爸|妈|\b(?:dad|father|mom|mum|mother|parent))$/i)?.[1]
+    || contact.trim().match(/^(?:dad|father|mom|mum|mother|parent)\s+of\s+([A-Za-z]+(?:[ -][A-Za-z]+){0,2}|[\u3400-\u9fff]{2,4})$/i)?.[1] || ''
+  const ambiguous = (father && mother) || /孩子|学生|学员|同学|家长|爸爸|妈妈|先生|女士|年级|家里|我是|某某|未知|[一二三四五六七八九]班/.test(name)
+  return { target, student_name: ambiguous ? '' : name }
+}
+
+function formatStoredGrade(grade: string) {
+  const parts = grade.split(/[；;]/).map(part => part.trim()).filter(Boolean)
+  const stage = parts.find(part => /^(小学|初中|高中|幼儿园)$/.test(part))
+  const joined = parts.length === 2 && stage ? stage + parts.find(part => part !== stage) : grade
+  const combined = joined.match(/^(小学|初中|高中|幼儿园)\s*(1[0-2]|[1-9]|十一|十二|[一二三四五六七八九十])\s*(?:年级)?$/)
+  if (!combined) return grade
+  const numerals = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二']
+  return combined[1] + (numerals[Number(combined[2]) - 1] || combined[2]) + '年级'
+}
+
 export function restoreProfile(saved?: Partial<PreparationProfile>): PreparationProfile {
   const profile = { ...empty }
   for (const key of Object.keys(empty) as (keyof PreparationProfile)[]) {
@@ -43,7 +63,10 @@ export function restoreProfile(saved?: Partial<PreparationProfile>): Preparation
     profile.enrollment_intent ||= profile.product
     profile.product = ''
   }
-  if (!profile.target && /爸爸|妈妈|父亲|母亲/.test(profile.customer_name)) profile.target = '学生家长'
+  const inferred = contactDetails(profile.customer_name)
+  if (!profile.target || ['家长', '学生家长'].includes(profile.target)) profile.target = inferred.target
+  if (!profile.student_name && !['学生', '学生本人'].includes(profile.target)) profile.student_name = inferred.student_name
+  profile.grade = formatStoredGrade(profile.grade)
   return profile
 }
 const unknownValues = new Set(['', '未知', '不清楚', '不知道', '待补充', '待了解', '太贵', '很贵', '价格高'])
@@ -82,6 +105,23 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     return restored
   })
   const [preparedTopics, setPreparedTopics] = useState<PreparedTopic[]>([])
+  const lastContact = useRef(profile.customer_name)
+  const autoStudentName = useRef(initialProfile?.student_name?.trim() ? '' : profile.student_name)
+  function completeContact() {
+    const contact = profile.customer_name.trim()
+    if (contact === lastContact.current) return
+    const previous = contactDetails(lastContact.current)
+    lastContact.current = contact
+    const inferred = contactDetails(contact)
+    const fillStudent = !['学生', '学生本人'].includes(profile.target) &&
+      (!profile.student_name || profile.student_name === autoStudentName.current)
+    autoStudentName.current = fillStudent ? inferred.student_name : ''
+    setProfile(current => ({
+      ...current,
+      target: !current.target || ['家长', '学生家长', previous.target].includes(current.target) ? inferred.target : current.target,
+      student_name: fillStudent ? inferred.student_name : current.student_name,
+    }))
+  }
   const [topicError, setTopicError] = useState('')
   const [preparingTopics, setPreparingTopics] = useState(false)
   const topicRequest = useRef<AbortController | null>(null)
@@ -206,7 +246,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       for (const key of Object.keys(empty) as (keyof PreparationProfile)[]) {
         if (previous[key] === snapshot[key] && typeof extracted[key] === 'string') updated[key] = extracted[key]!
       }
-      return updated
+      return restoreProfile(updated)
     }
     const turn = ++generation.current
     request.current?.abort()
@@ -280,7 +320,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         <span className="text-sm sm:w-44 shrink-0">{label} <span className={requirement === '必填' ? 'rounded bg-red-50 px-1.5 py-0.5 text-xs font-bold text-red-700 ring-1 ring-inset ring-red-200' : 'text-xs text-gray-400'}>{requirement}</span></span>
         {['price_concern', 'needs', 'history_summary', 'preferences'].includes(key)
           ? <textarea aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} rows={3} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}) }))} placeholder={key === 'price_concern' ? '例如：家长担心单课时费用超过预算' : undefined} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />
-          : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}) }))} placeholder={key === 'price_comparison_aspect' ? '例如：单课时价格、课程总价、年费或课时包' : key === 'product' && trainingMode === 'price_objection' ? '例如：高三数学一对一、雅思6.5强化班' : requirement} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />}
+          : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onBlur={key === 'customer_name' ? completeContact : undefined} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}) }))} placeholder={key === 'price_comparison_aspect' ? '例如：单课时价格、课程总价、年费或课时包' : key === 'product' && trainingMode === 'price_objection' ? '例如：高三数学一对一、雅思6.5强化班' : key === 'grade' ? '例如：小学四年级，仅填写已知信息' : requirement} className="min-w-0 flex-1 rounded border px-3 py-2 text-sm" />}
       </label>)}
     </fieldset>)}
     {profile.extras && <label className="block text-sm">表格补充信息<textarea className="mt-1 w-full rounded border p-2" value={profile.extras} maxLength={1000} disabled={starting} onChange={e => setProfile(prev => ({ ...prev, extras: e.target.value }))} /></label>}
