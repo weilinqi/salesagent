@@ -146,6 +146,12 @@ const api = {
     return pdf
   },
 
+  async saveFollowUpPreparation(tableId: string, rowId: string, preparation: {
+    profile?: Partial<Record<string, string>>; background?: unknown; bubbles?: string[]
+  }): Promise<void> {
+    await axios.post(`${API_BASE}/follow-up-archives/${tableId}/${rowId}/preparation`, preparation)
+  },
+
   async getPracticeProfile(tableId: string, rowId: string, signal: AbortSignal) {
     const { data } = await axios.get<{ table_name: string; profile: import('../components/business/practice/CustomerPreparation').PreparationProfile }>(
       `${API_BASE}/${tableId}/rows/${rowId}/practice-profile`, { signal })

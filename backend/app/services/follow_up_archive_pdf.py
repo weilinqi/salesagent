@@ -188,6 +188,7 @@ def _source_relevance(source: dict[str, Any], keywords: list[str]) -> int:
 
 def _select_relevant_sources(
     customer: dict[str, Any], sessions: list[dict[str, Any]], sources: list[dict[str, Any]],
+    allow_unmatched: bool = False,
 ) -> list[dict[str, Any]]:
     """Keep a concise, de-duplicated and customer-relevant source list.
 
@@ -230,6 +231,11 @@ def _select_relevant_sources(
     candidates.sort(key=lambda item: (item["score"], item["merged_count"], len(item["summary"])), reverse=True)
     has_specific_match = any(item["score"] >= 3 for item in candidates)
     filtered = [item for item in candidates if item["score"] >= (2 if has_specific_match else 1)]
+    # A saved search may use a short customer alias (for example "上宝外")
+    # while official source titles use the full school name. Never turn an
+    # existing search into "no results" merely because those names differ.
+    if not filtered and allow_unmatched:
+        filtered = candidates
     return filtered[:MAX_ARCHIVE_SOURCES]
 
 
@@ -272,11 +278,19 @@ def render_follow_up_archive_pdf(
     name = customer.get("name") or "未命名客户"
     customer_profile = customer.get("profile") or {}
     material_contexts = [*(preparations or []), *sessions]
-    all_sources = [source for item in material_contexts for source in (item.get("background") or {}).get("sources", [])
-                   if isinstance(source, dict) and source.get("title")]
+    all_sources: list[dict[str, Any]] = []
+    for item in material_contexts:
+        background = item.get("background") or {}
+        candidates = list(background.get("sources") or [])
+        if isinstance(background.get("overview"), dict):
+            candidates.insert(0, background["overview"])
+        for insight in background.get("insights") or []:
+            if isinstance(insight, dict):
+                candidates.extend(insight.get("sources") or [])
+        all_sources.extend(source for source in candidates if isinstance(source, dict) and source.get("title"))
     all_bubbles = list(dict.fromkeys(str(bubble).strip() for item in material_contexts
                                    for bubble in item.get("bubbles", []) if str(bubble).strip()))
-    relevant_sources = _select_relevant_sources(customer, material_contexts, all_sources)
+    relevant_sources = _select_relevant_sources(customer, material_contexts, all_sources, allow_unmatched=bool(all_sources))
     story = [
         Paragraph("客户回访纪要" if has_history else "客户回访建议", styles["title"]),
         Paragraph(

@@ -2,7 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { harness, reply, settle } = require('./runtime.cjs')
 
-test('restored and manually entered contacts fill only supported learner details', () => {
+test('restored and manually entered contacts fill hidden learner details', async () => {
   const h = harness()
   const { restoreProfile, default: Page } = h.load('components/business/practice/CustomerPreparation')
   const old = restoreProfile({ customer_name: '张牧诺爸爸', target: '学生家长', grade: '4；小学' })
@@ -10,13 +10,23 @@ test('restored and manually entered contacts fill only supported learner details
   const plain = restoreProfile({ customer_name: '张女士', grade: '4', organization: '上宝外' })
   assert.deepEqual([plain.target, plain.student_name, plain.grade], ['学生家长', '', '4'])
   assert.equal(restoreProfile({ customer_name: "Alice's mom", student_name: '艾丽丝' }).student_name, '艾丽丝')
-  const render = () => h.render(() => Page({ initialProfile: {}, trainingMode: 'full' }))
+
+  const starts = []
+  const props = {
+    initialProfile: { school: '上宝外', product: '数学课', goal: '预约体验' },
+    trainingMode: 'full',
+    onStart: async profile => starts.push(profile),
+  }
+  const render = () => h.render(() => Page(props))
   const input = (tree, label) => nodes(tree).find(node => node.props['aria-label'] === label)
-  input(render(), '沟通联系人').props.onChange({ target: { value: '张牧诺妈妈' } })
-  input(render(), '沟通联系人').props.onBlur()
+  input(render(), '客户姓名').props.onChange({ target: { value: '张牧诺妈妈' } })
+  input(render(), '客户姓名').props.onBlur()
   const tree = render()
-  assert.equal(input(tree, '沟通对象身份').props.value, '学生妈妈')
-  assert.equal(input(tree, '学生姓名').props.value, '张牧诺')
+  const start = nodes(tree).find(node => node.type === 'button' && text(node).includes('直接进入对练'))
+  assert.ok(start && !start.props.disabled)
+  await start.props.onClick()
+  assert.equal(starts[0].target, '学生妈妈')
+  assert.equal(starts[0].student_name, '张牧诺')
 })
 function nodes(tree) {
   if (!tree || typeof tree !== 'object') return []
@@ -28,7 +38,7 @@ function text(node) {
   return Array.isArray(node) ? node.map(text).join('') : text(node.props?.children)
 }
 
-test('follow-up school is optional, searches the school instead of the parent, and changing it refreshes sources', async t => {
+test('follow-up school is required, searches the school instead of the parent, and changing it refreshes sources', async t => {
   const h = harness(), searches = [], starts = []
   h.client.defaults.adapter = async config => {
     if (config.url.endsWith('/topics')) return reply(config, { topics: [] })
@@ -55,8 +65,8 @@ test('follow-up school is optional, searches the school instead of the parent, a
   assert.equal(searches[0].organization, '松二')
   assert.equal(searches[0].school, '松二')
   assert.ok(!JSON.stringify(searches).includes('王女士'))
-  const schoolLabel = nodes(tree).find(node => node.type === 'label' && text(node).includes('学校（客户或子女就读学校）'))
-  assert.ok(text(schoolLabel).includes('可选'))
+  const schoolLabel = nodes(tree).find(node => node.type === 'label' && text(node).includes('学校'))
+  assert.ok(text(schoolLabel).includes('必填'))
   nodes(schoolLabel).find(node => node.type === 'input').props.onChange({ target: { value: '建平' } })
   tree = await render()
   assert.equal(searches.length, 1)
