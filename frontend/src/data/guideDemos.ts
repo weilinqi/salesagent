@@ -120,7 +120,7 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
         windowTitle: '对练 · 选择训练模块',
         sectionLabel: '完整销售对练',
         fields: [
-          { label: '沟通联系人', value: '王晨爸爸' },
+          { label: '沟通联系人', value: '张三' },
           { label: '当前进度', value: '已了解课程，犹豫价格' },
           { label: '本次目标', value: '推进试听并确认下一步' },
         ],
@@ -311,8 +311,8 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
         windowTitle: '客户管理 · 导入表格',
         sectionLabel: '华东区客户到访记录（手填）',
         rows: [
-          { primary: '张先生', secondary: '13800138000', badge: '预算待确认' },
-          { primary: '李女士', secondary: '13912345678', badge: '已确认' },
+          { primary: '张三', secondary: '13800138000', badge: '预算待确认' },
+          { primary: '李四', secondary: '13912345678', badge: '已确认' },
           { primary: '孙经理', secondary: '13700022222', badge: '已确认' },
         ],
         result: '已确认 1 条待校验内容，表格识别完成。',
@@ -337,9 +337,9 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
         sectionLabel: '华东区客户到访记录（手填）',
         query: '孙经理',
         rows: [
-          { primary: '张先生', secondary: '13800138000', badge: 'A' },
+          { primary: '张三', secondary: '13800138000', badge: 'A' },
           { primary: '孙经理', secondary: '13700022222', badge: 'A' },
-          { primary: '周女士', secondary: '13600014567', badge: 'B' },
+          { primary: '王五', secondary: '13600014567', badge: 'B' },
         ],
         result: '找到 1 条记录：孙经理 · 13700022222',
       },

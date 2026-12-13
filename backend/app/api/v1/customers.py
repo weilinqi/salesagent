@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.security import get_current_user
 from app.database import get_db
 from app.services.enrollment import enrollment_profile
-from app.models.customer_table import CustomerTable, CustomerTableRow
+from app.models.customer_table import CustomerTable, CustomerTableRow, FollowUpPreparation
 from app.models.practice import PracticeMessage, PracticeReport, PracticeSession, PracticeSummary
 from app.models.user import User
 from app.services.follow_up_archive_pdf import has_practice_exchange, render_follow_up_archive_pdf
@@ -185,6 +185,44 @@ def _owned_row(db: Session, table_id: str, row_id: str, user_id: str) -> Custome
     if row is None:
         raise HTTPException(status_code=404, detail="客户记录不存在")
     return row
+
+
+def _get_follow_up_preparation(
+    db: Session, user_id: str, table_id: str, row_id: str,
+) -> FollowUpPreparation | None:
+    return db.query(FollowUpPreparation).filter(
+        FollowUpPreparation.user_id == user_id,
+        FollowUpPreparation.table_id == table_id,
+        FollowUpPreparation.row_id == row_id,
+    ).first()
+
+
+def _follow_up_preparation_payload(record: FollowUpPreparation) -> dict[str, Any]:
+    return {
+        "profile": record.profile or {},
+        "background": record.background or {},
+        "bubbles": list(record.bubbles or []),
+    }
+
+
+def _save_follow_up_preparation(
+    db: Session,
+    user_id: str,
+    table_id: str,
+    row_id: str,
+    preparation: ArchivePreparationRequest,
+) -> FollowUpPreparation:
+    payload = preparation.model_dump(mode="json")
+    record = _get_follow_up_preparation(db, user_id, table_id, row_id)
+    if record is None:
+        record = FollowUpPreparation(user_id=user_id, table_id=table_id, row_id=row_id)
+        db.add(record)
+    record.profile = payload.get("profile") or {}
+    record.background = payload.get("background") or {}
+    record.bubbles = payload.get("bubbles") or []
+    db.commit()
+    db.refresh(record)
+    return record
 
 
 def _uncertain_count(table: CustomerTable) -> int:
@@ -692,6 +730,19 @@ async def list_follow_up_archives(
     )
 
 
+@router.post("/follow-up-archives/{table_id}/{row_id}/preparation", status_code=status.HTTP_204_NO_CONTENT)
+def save_follow_up_preparation(
+    table_id: str,
+    row_id: str,
+    body: ArchivePreparationRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _owned_row(db, table_id, row_id, current_user.id)
+    _save_follow_up_preparation(db, current_user.id, table_id, row_id, body)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/follow-up-archives/{table_id}/{row_id}/pdf")
 @router.post("/follow-up-archives/{table_id}/{row_id}/pdf")
 async def get_follow_up_archive_pdf(
@@ -712,7 +763,10 @@ async def get_follow_up_archive_pdf(
     historical_ids = {session.id for session in sessions}
     preparations = _archive_preparations_payload([session for session in saved if session.id not in historical_ids])
     if body:
-        preparations.insert(0, body.model_dump(mode="json"))
+        _save_follow_up_preparation(db, current_user.id, table_id, row_id, body)
+    stored_preparation = _get_follow_up_preparation(db, current_user.id, table_id, row_id)
+    if stored_preparation:
+        preparations.insert(0, _follow_up_preparation_payload(stored_preparation))
     pdf_bytes = render_follow_up_archive_pdf(customer, _archive_sessions_payload(db, sessions), preparations)
     filename = "follow-up-memo.pdf" if sessions else "follow-up-advice.pdf"
     return Response(

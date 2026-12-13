@@ -72,6 +72,18 @@ class FollowUpArchivePdfTests(unittest.TestCase):
         )
         self.assertEqual(selected, [])
 
+    def test_saved_search_sources_survive_customer_alias_mismatch(self):
+        customer = {"subject": "", "profile": {"organization": "上宝外"}}
+        sources = [{
+            "title": "上海大学附属宝山外国语学校办学概况",
+            "summary": "学校为九年一贯制学校。",
+            "url": "https://school.example/profile",
+        }]
+        self.assertEqual(_select_relevant_sources(customer, [], sources), [])
+        selected = _select_relevant_sources(customer, [], sources, allow_unmatched=True)
+        self.assertEqual(len(selected), 1)
+        self.assertIn("上海大学附属宝山外国语学校", selected[0]["title"])
+
 
 if __name__ == "__main__":
     unittest.main()

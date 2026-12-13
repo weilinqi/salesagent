@@ -335,6 +335,24 @@ class CustomerTableApiTests(unittest.TestCase):
         for forbidden in ("做得好的部分", "历史回访要点", "训练总结", "虚构的优点", "请求中的假总结"):
             self.assertNotIn(forbidden, text)
 
+        saved_preparation = self.client.post(
+            f"/api/v1/customer-tables/follow-up-archives/{table_id}/{row_id}/preparation",
+            headers=self.headers(self.user_id),
+            json={
+                "profile": {"product": "设备"},
+                "background": {"sources": [{
+                    "title": "设备回访资料检索结果",
+                    "summary": "设备回访前需要核对最新维护要求。",
+                    "url": "https://example.com/saved-follow-up",
+                }]},
+            },
+        )
+        self.assertEqual(saved_preparation.status_code, 204, saved_preparation.text)
+        reloaded = self.client.get(url, headers=self.headers(self.user_id))
+        self.assertEqual(reloaded.status_code, 200, reloaded.text)
+        reloaded_text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(reloaded.content)).pages)
+        self.assertIn("设备回访资料检索结果", reloaded_text)
+
 
     def test_batch_helpers_confirm_and_delete_rows(self):
         table_id = str(uuid.uuid4())
