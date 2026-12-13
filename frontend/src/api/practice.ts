@@ -109,10 +109,12 @@ export interface SessionListResponse {
 export interface DashboardStats {
   total_sessions: number
   total_time_minutes: number
+  total_time_seconds: number
   avg_score: number | null
   improvement_rate: number
   this_week_sessions: number
   this_week_time: number
+  this_week_time_seconds: number
   this_week_score: number | null
   streak_days: number
 }

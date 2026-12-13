@@ -3,6 +3,52 @@ from unittest.mock import AsyncMock, patch
 from app.services.preparation import PreparationProfile, collect_information, build_prepared_persona
 
 class PreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scenario_fills_visible_fields_and_starts_downstream_generation(self):
+        message = '与初二学生家长沟通，孩子数学应用题较弱，本次想邀请家长预约测评。'
+        with patch('app.services.preparation.get_minimax_service') as factory:
+            factory.return_value.chat = AsyncMock(return_value='{"subject":"数学"}')
+            result = await collect_information(PreparationProfile(), message, 'full')
+        fields = result['profile']
+        self.assertEqual(fields['target'], '初二学生家长')
+        self.assertEqual(fields['grade'], '初二')
+        self.assertEqual(fields['needs'], '孩子数学应用题较弱')
+        self.assertEqual(fields['product'], '数学课程')
+        self.assertEqual(fields['goal'], '邀请家长预约测评')
+
+    async def test_school_stays_in_visible_field(self):
+        with patch('app.services.preparation.get_minimax_service') as factory:
+            factory.return_value.chat = AsyncMock(return_value='{"school":"上海中学","subject":"数学"}')
+            result = await collect_information(PreparationProfile(), '上海中学的学生关注数学', 'rejection')
+        self.assertEqual(result['profile']['school'], '上海中学')
+        self.assertEqual(result['profile']['organization'], '上海中学')
+
+    async def test_school_from_model_organization_fills_visible_field(self):
+        with patch('app.services.preparation.get_minimax_service') as factory:
+            factory.return_value.chat = AsyncMock(return_value='{"organization":"上海中学","product":"数学课"}')
+            result = await collect_information(PreparationProfile(), '上海中学的学生关注数学课', 'price_objection')
+        self.assertEqual(result['profile']['school'], '上海中学')
+
+    async def test_subject_only_generates_editable_generic_course(self):
+        with patch('app.services.preparation.get_minimax_service') as factory:
+            factory.return_value.chat = AsyncMock(return_value='{"subject":"数学"}')
+            result = await collect_information(PreparationProfile(), '孩子数学应用题较弱')
+        self.assertEqual(result['profile']['subject'], '数学')
+        self.assertEqual(result['profile']['product'], '数学课程')
+
+    async def test_subject_does_not_replace_specific_course(self):
+        profile = PreparationProfile(product='五年级数学一对一')
+        with patch('app.services.preparation.get_minimax_service') as factory:
+            factory.return_value.chat = AsyncMock(return_value='{"subject":"数学"}')
+            result = await collect_information(profile, '关注数学')
+        self.assertEqual(result['profile']['product'], '五年级数学一对一')
+
+    async def test_subject_only_works_during_model_outage(self):
+        with patch('app.services.preparation.get_minimax_service') as factory:
+            factory.return_value.chat = AsyncMock(side_effect=RuntimeError('offline'))
+            result = await collect_information(PreparationProfile(), '孩子英语阅读薄弱')
+        self.assertEqual(result['profile']['subject'], '英语')
+        self.assertEqual(result['profile']['product'], '英语课程')
+
     async def test_collect_preserves_edits_and_limits_questions(self):
         profile = PreparationProfile(product='设备', target='采购经理', goal='预约演示')
         with patch('app.services.preparation.get_minimax_service') as factory:
