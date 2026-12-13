@@ -193,7 +193,7 @@ const PracticeChatPage = () => {
   // Switching tabs or leaving the browser pauses and flushes the current total.
   useEffect(() => {
     const sessionId = currentSession?.id
-    if (!sessionId) return
+    if (!sessionId || typeof document === 'undefined' || typeof window === 'undefined') return
     const onVisibilityChange = () => {
       const visible = document.visibilityState === 'visible'
       setPageVisible(visible)
