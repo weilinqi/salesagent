@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from app.database import Base,get_db
 from app.models import User,Scenario,PracticeSession
-from app.models.practice import PracticeMessage
+from app.models.practice import PracticeMessage, PracticeTimer
 from app.core.security import create_access_token,create_refresh_token
 from app.api.v1.practice import router
 
@@ -38,6 +38,23 @@ class PracticePermissionsTests(unittest.TestCase):
    record=db.get(PracticeSession,self.sid);self.assertEqual(record.status,'completed');self.assertIsNotNone(record.ended_at)
   response=self.client.get('/api/v1/practice/sessions/'+self.sid,headers=self.headers(self.uid))
   self.assertEqual(response.status_code,200,response.text);self.assertEqual(response.json()['id'],self.sid)
+ def test_dashboard_counts_reported_practice_time_not_wall_clock(self):
+  from datetime import datetime,timedelta
+  second=str(uuid.uuid4())
+  with self.sessions() as db:
+   first=db.get(PracticeSession,self.sid)
+   first.started_at=datetime.utcnow()-timedelta(hours=4)
+   db.add(PracticeSession(id=second,user_id=self.uid,scenario_id=self.scid,role_config={},status='completed',started_at=datetime.utcnow()-timedelta(hours=2),ended_at=datetime.utcnow()))
+   db.add_all([PracticeTimer(session_id=self.sid,seconds=45),PracticeTimer(session_id=second,seconds=30)])
+   db.commit()
+  response=self.client.get('/api/v1/practice/dashboard/stats',headers=self.headers(self.uid))
+  self.assertEqual(response.status_code,200,response.text)
+  self.assertEqual(response.json()['total_time_seconds'],75)
+  self.assertEqual(response.json()['total_time_minutes'],1)
+  self.assertEqual(response.json()['this_week_time_seconds'],75)
+  self.assertEqual(self.client.get('/api/v1/practice/sessions/'+self.sid+'/timer',headers=self.headers(self.uid)).json()['seconds'],45)
+  self.assertEqual(self.client.post('/api/v1/practice/sessions/'+self.sid+'/timer',headers=self.headers(self.uid),json={'seconds':60}).status_code,200)
+  self.assertEqual(self.client.post('/api/v1/practice/sessions/'+self.sid+'/timer',headers=self.headers(self.uid),json={'seconds':50}).json()['seconds'],60)
  def test_create_keeps_customer_identity_and_follow_up_fields(self):
   profile={'customer_name':'张女士','target':'采购经理','product':'设备','goal':'预约演示','history_summary':'客户关注维护成本','current_progress':'等待报价','follow_up_expectation':'确认演示时间'}
   response=self.client.post('/api/v1/practice/sessions',headers=self.headers(self.uid),json={'scenario_id':self.scid,'role_config':{'position_level':'manager','personality':'rational','decision_style':'analytical'},'customer_context':{'training_mode':'follow_up','preparation':profile},'user_context':{'sales_name':'小陈'}})

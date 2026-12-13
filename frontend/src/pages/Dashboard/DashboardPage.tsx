@@ -44,10 +44,12 @@ const DashboardPage = () => {
     loadDashboard()
   }, [loadDashboard])
 
-  const formatTime = (minutes: number) => {
-    if (minutes < 60) return `${minutes}m`
-    const hours = Math.floor(minutes / 60)
-    return `${hours}h`
+  const formatDuration = (seconds: number) => {
+    const value = Math.max(0, Math.floor(seconds))
+    if (value < 60) return `${value}s`
+    const minutes = Math.floor(value / 60)
+    if (minutes < 60) return `${minutes}m ${value % 60}s`
+    return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
   }
 
   const formatRelativeTime = (iso: string) => {
@@ -140,7 +142,7 @@ const DashboardPage = () => {
               </div>
               <div>
                 <p className="text-sm text-gray-500">总时长</p>
-                <p className="text-2xl font-bold text-gray-900">{formatTime(stats?.total_time_minutes || 0)}</p>
+                <p className="text-2xl font-bold text-gray-900">{formatDuration(stats?.total_time_seconds || 0)}</p>
               </div>
             </div>
           </div>
@@ -193,9 +195,9 @@ const DashboardPage = () => {
                 <span className="text-sm text-gray-600">练习时长</span>
                 <div className="flex items-center gap-2">
                   <div className="w-32 h-2 bg-gray-100 rounded-full overflow-hidden">
-                    <div className="h-full bg-secondary rounded-full" style={{ width: `${(stats?.this_week_time || 0) / 300 * 100}%` }} />
+                    <div className="h-full bg-secondary rounded-full" style={{ width: `${(stats?.this_week_time_seconds || 0) / 18000 * 100}%` }} />
                   </div>
-                  <span className="text-sm font-medium">{formatTime(stats?.this_week_time || 0)}/5h</span>
+                  <span className="text-sm font-medium">{formatDuration(stats?.this_week_time_seconds || 0)}/5h</span>
                 </div>
               </div>
               <div className="flex items-center justify-between">

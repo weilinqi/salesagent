@@ -135,23 +135,44 @@ const PracticeChatPage = () => {
   const [topics, setTopics] = useState<PracticeTopic[]>([])
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [timerPaused, setTimerPaused] = useState(false)
+  const [pageVisible, setPageVisible] = useState(() => typeof document !== 'undefined' && document.visibilityState === 'visible')
   const elapsedRef = useRef(0)
   const lastReportedRef = useRef(0)
-  const sessionActive = currentSession?.status !== 'completed' && !isEndingDeal
+  const targetSessionId = searchParams.get('sessionId') || currentSession?.id || null
+  const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null)
+  const [timerHydratedSessionId, setTimerHydratedSessionId] = useState<string | null>(null)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const [historyRetry, setHistoryRetry] = useState(0)
+  const sessionActive = currentSession?.status === 'active' && loadedSessionId === currentSession.id && !isEndingDeal
+
+  useEffect(() => {
+    elapsedRef.current = 0
+    lastReportedRef.current = 0
+    setElapsedSeconds(0)
+    setTimerPaused(false)
+    setTimerHydratedSessionId(null)
+  }, [targetSessionId])
 
   useEffect(() => {
     elapsedRef.current = elapsedSeconds
   }, [elapsedSeconds])
 
 
-  // 计时：只在会话进行中且未暂停时累加（暂停期间说话也不计入）
+  // Only count time spent on the active practice page while its tab is visible.
   useEffect(() => {
-    if (!sessionActive || timerPaused) return
-    // 非浏览器环境（如前端单测）不启动计时器，避免定时器无人清理
-    if (typeof document === 'undefined') return
-    const timer = setInterval(() => setElapsedSeconds((value) => value + 1), 1000)
+    if (!sessionActive || !pageVisible || timerPaused) return
+    const timer = setInterval(() => setElapsedSeconds((value) => {
+      elapsedRef.current = value + 1
+      return value + 1
+    }), 1000)
     return () => clearInterval(timer)
-  }, [sessionActive, timerPaused])
+  }, [sessionActive, pageVisible, timerPaused])
+
+  useEffect(() => {
+    const sessionId = loadedSessionId
+    if (!sessionId || timerHydratedSessionId !== sessionId) return
+    try { sessionStorage.setItem(`practice-timer:${sessionId}`, String(elapsedSeconds)) } catch { /* Storage is optional. */ }
+  }, [elapsedSeconds, loadedSessionId, timerHydratedSessionId])
 
   // 每 30 秒上报一次，避免切换页面或崩溃丢数据
   useEffect(() => {
@@ -162,12 +183,32 @@ const PracticeChatPage = () => {
     void api.reportTimer(sessionId, elapsedSeconds).catch(() => {})
   }, [elapsedSeconds, currentSession?.id])
 
-  // 暂停瞬间上报一次
   useEffect(() => {
     const sessionId = currentSession?.id
-    if (!sessionId || !timerPaused || elapsedRef.current <= 0) return
-    void api.reportTimer(sessionId, elapsedRef.current).catch(() => {})
+    if (sessionId && timerPaused && elapsedRef.current > 0) {
+      void api.reportTimer(sessionId, elapsedRef.current).catch(() => {})
+    }
   }, [timerPaused, currentSession?.id])
+
+  // Switching tabs or leaving the browser pauses and flushes the current total.
+  useEffect(() => {
+    const sessionId = currentSession?.id
+    if (!sessionId) return
+    const onVisibilityChange = () => {
+      const visible = document.visibilityState === 'visible'
+      setPageVisible(visible)
+      if (!visible && elapsedRef.current > 0) void api.reportTimer(sessionId, elapsedRef.current).catch(() => {})
+    }
+    const onPageHide = () => {
+      if (elapsedRef.current > 0) void api.reportTimer(sessionId, elapsedRef.current).catch(() => {})
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pagehide', onPageHide)
+    }
+  }, [currentSession?.id])
 
   // 离开页面时兜底上报
   useEffect(() => {
@@ -191,23 +232,28 @@ const PracticeChatPage = () => {
   const role = currentSession?.persona?.title || preparation?.target || ''
   const student = /学生|学员|初中生|高中生|小学生/.test(role) && !/家长|爸|妈|父|母|监护/.test(role)
   const speaker = currentSession?.persona?.name || (student && preparation?.student_name) || preparation?.customer_name || ''
-  const targetSessionId = searchParams.get('sessionId') || currentSession?.id || null
-  const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null)
-  const [historyError, setHistoryError] = useState<string | null>(null)
-  const [historyRetry, setHistoryRetry] = useState(0)
-
   // 进入会话后先把已累计的时长读回来，避免每次进来都从 00:00 重新开始
   useEffect(() => {
     const sessionId = loadedSessionId && currentSession?.id === loadedSessionId ? loadedSessionId : null
     if (!sessionId) return
     let cancelled = false
+    let localSeconds = 0
+    try { localSeconds = Number(sessionStorage.getItem(`practice-timer:${sessionId}`) || 0) } catch { /* Storage is optional. */ }
+    let startedAt = 0
+    try { startedAt = Number(sessionStorage.getItem(`practice-timer-started-at:${sessionId}`) || 0) } catch { /* Storage is optional. */ }
+    const restore = (serverSeconds: number) => {
+      if (cancelled) return
+      const firstEntrySeconds = Number.isFinite(startedAt) && startedAt > 0
+        ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0
+      const restored = Math.max(0, serverSeconds, Number.isFinite(localSeconds) ? localSeconds : 0, firstEntrySeconds)
+      setElapsedSeconds((current) => Math.max(current, restored))
+      lastReportedRef.current = Math.max(lastReportedRef.current, serverSeconds)
+      setTimerHydratedSessionId(sessionId)
+      try { sessionStorage.removeItem(`practice-timer-started-at:${sessionId}`) } catch { /* Storage is optional. */ }
+    }
     api.getTimer(sessionId)
-      .then((seconds) => {
-        if (cancelled || !seconds) return
-        setElapsedSeconds((current) => (seconds > current ? seconds : current))
-        lastReportedRef.current = Math.max(lastReportedRef.current, seconds)
-      })
-      .catch(() => { /* 没有历史计时就从 0 开始 */ })
+      .then(restore)
+      .catch(() => restore(0))
     return () => { cancelled = true }
   }, [loadedSessionId, currentSession?.id])
 
@@ -521,6 +567,7 @@ const PracticeChatPage = () => {
     if (!window.confirm('结束本场对练并查看复盘？')) return
     setIsEndingDeal(true)
     try {
+      await api.reportTimer(sessionId, elapsedRef.current).catch(() => {})
       await api.endSession(sessionId, dealProgress?.closing?.result || undefined)
       navigate(`/practice/review?sessionId=${sessionId}`)
     } catch (error) {

@@ -19,7 +19,6 @@ const commonFields: Field[] = [
   ['customer_name', '客户姓名', '必填'],
   ['school', '学校', '必填'],
   ['grade', '学段／年级', '可选'],
-  ['subject', '关注学科', '可选'],
 ]
 const standardFields: Field[] = [
   ...commonFields,
@@ -48,7 +47,7 @@ const fieldPlaceholders: Partial<Record<keyof PreparationProfile, string>> = {
   needs: '孩子目前的学习情况和想解决的问题',
   history_summary: '记录之前的沟通内容、顾虑和反馈',
   current_progress: '例如：家长正在考虑，约定本周确认试听',
-  product: '例如：五年级数学一对一',
+  product: '例如：数学，或五年级数学一对一',
   goal: '例如：争取约一次试听',
   follow_up_expectation: '例如：确认本周试听时间',
   price_brand_a: '我方机构名称',
@@ -62,6 +61,14 @@ const empty: PreparationProfile = {
   student_name: '', grade: '', subject: '', enrolled_course: '', enrollment_intent: '', last_contact: '', next_step: '',
   price_brand_a: '', price_brand_b: '', price_brand_c: '', price_comparison_aspect: '', price_concern: '',
   customer_name: '', school: '', history_summary: '', current_progress: '', follow_up_expectation: '', extras: '',
+}
+
+const subjects = ['数学', '英语', '语文', '物理', '化学', '生物', '历史', '地理', '政治', '科学']
+const subjectFromProduct = (product: string) => subjects.filter(subject => product.includes(subject)).join('、')
+const courseFromSubject = (value: string) => {
+  const trimmed = value.trim()
+  return trimmed && /^(?:(?:小学|初中|高中)?(?:[一二三四五六七八九十\d]+年级)?\s*)?(?:数学|英语|语文|物理|化学|生物|历史|地理|政治|科学)(?:[、,，/和及](?:数学|英语|语文|物理|化学|生物|历史|地理|政治|科学))*$/.test(trimmed)
+    ? `${trimmed}课程` : value
 }
 
 function contactDetails(contact: string) {
@@ -98,6 +105,8 @@ export function restoreProfile(saved?: Partial<PreparationProfile>): Preparation
   if (!profile.target || ['家长', '学生家长'].includes(profile.target)) profile.target = inferred.target
   if (!profile.student_name && !['学生', '学生本人'].includes(profile.target)) profile.student_name = inferred.student_name
   profile.grade = formatStoredGrade(profile.grade)
+  if (!profile.product && profile.subject) profile.product = courseFromSubject(profile.subject)
+  if (profile.product) profile.subject = subjectFromProduct(profile.product) || profile.subject
   return profile
 }
 const unknownValues = new Set(['', '未知', '不清楚', '不知道', '待补充', '待了解', '太贵', '很贵', '价格高'])
@@ -288,7 +297,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       setProfile(previous => mergeExtracted(previous, data.profile))
       generation.current++; setBusy(false); setQuestions(data.questions.slice(0, 2)); setError(data.warning); if (data.success !== false && !data.warning) setMessage(''); setCollected(true)
     } catch {
-      if (generation.current === turn) { setError('整理暂时失败，请重试或直接填写下方列表。'); setCollected(true) }
+      if (generation.current === turn) setError('整理暂时失败，请重试或直接填写下方列表。')
     } finally { if (generation.current === turn) setBusy(false) }
   }
 
@@ -337,20 +346,24 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       saved?.key === JSON.stringify(preparedForPractice) ? saved.scripts : undefined)
   }
 
+  const DescriptionPanel = isFollowUp ? 'details' : 'div'
+
   return <section className="space-y-5">
-    <details className="rounded-lg border p-3">
-      <summary className="cursor-pointer font-medium">用一段描述补充资料</summary>
+    <DescriptionPanel className="rounded-lg border p-3">
+      {isFollowUp
+        ? <summary className="cursor-pointer font-medium">用一段描述补充资料</summary>
+        : <h3 className="font-medium">{collected ? '继续补充资料...' : '描述一段对练场景'}</h3>}
     {questions.length > 0 && <ul className="list-disc pl-5 text-sm text-gray-700">{questions.map(q => <li key={q}>{q}</li>)}</ul>}
-    <label className="block text-sm font-medium">{isFollowUp ? '补充说明（可选）' : collected ? '继续补充（也可直接修改列表）' : '招生沟通情况'}
-      <textarea value={message} onChange={e => setMessage(e.target.value)} disabled={busy || starting} maxLength={4000} rows={4} className="mt-2 w-full rounded-lg border p-3" placeholder={isFollowUp
+    <label className="block text-sm font-medium">{isFollowUp && '补充说明（可选）'}
+      <textarea aria-label={isFollowUp ? '补充说明' : collected ? '继续补充资料' : '描述一段对练场景'} value={message} onChange={e => setMessage(e.target.value)} disabled={busy || starting} maxLength={4000} rows={4} className="mt-2 w-full rounded-lg border p-3" placeholder={isFollowUp
         ? '补充本次回访中客户的新变化、已知异议或希望推进的动作…'
         : trainingMode === 'price_objection'
         ? '请清楚说明：A 品牌、B 品牌、比较的产品或班型，以及客户在价格比较方面有什么具体顾虑…'
         : '例如：与初二学生家长沟通，孩子数学应用题较弱，本次想邀请家长预约测评。'} />
     </label>
-    <button type="button" onClick={() => void collect()} disabled={busy || starting || !message.trim()} className="rounded-lg bg-primary px-4 py-2 text-white disabled:opacity-40">{busy ? '正在整理资料…' : isFollowUp ? '补充并整理' : collected ? '补充并整理' : '整理信息'}</button>
+    <button type="button" onClick={() => void collect()} disabled={busy || starting || !message.trim()} className="rounded-lg bg-primary px-4 py-2 text-white disabled:opacity-40">{busy ? '正在整理资料…' : isFollowUp ? '补充并整理' : collected ? '补充并整理' : 'AI 整理'}</button>
     {error && <p role="alert" className="text-sm text-amber-700">{error}</p>}
-    </details>
+    </DescriptionPanel>
     <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
       <div className="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
         <h3 className="text-base font-medium text-gray-900">{isFollowUp ? '客户信息 · 可直接修改' : '对象信息 · 可直接修改'}</h3>
@@ -360,7 +373,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         <span className="shrink-0 text-sm text-gray-900 sm:w-52">{label} <span className={requirement === '必填' ? 'rounded bg-red-50 px-1.5 py-0.5 text-xs font-bold text-red-700 ring-1 ring-inset ring-red-200' : 'text-xs font-normal text-gray-400'}>{requirement}</span></span>
         {['price_concern', 'needs', 'history_summary'].includes(key)
           ? <textarea aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} rows={2} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value }))} placeholder={fieldPlaceholders[key]} className="min-w-0 flex-1 rounded-lg border border-gray-200 px-3 py-2 text-sm leading-6 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50" />
-          : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onBlur={key === 'customer_name' ? completeContact : undefined} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}) }))} placeholder={fieldPlaceholders[key] || requirement} className="min-w-0 flex-1 rounded-lg border border-gray-200 px-3 py-2 text-sm outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50" />}
+          : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onBlur={key === 'customer_name' ? completeContact : key === 'product' ? () => setProfile(prev => ({ ...prev, product: courseFromSubject(prev.product) })) : undefined} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}), ...(key === 'product' ? { subject: subjectFromProduct(event.target.value) } : {}) }))} placeholder={fieldPlaceholders[key] || requirement} className="min-w-0 flex-1 rounded-lg border border-gray-200 px-3 py-2 text-sm outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50" />}
       </label>)}
     </div>
 
@@ -490,7 +503,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         })}
       </div>}
     </section>
-    {canPrepareTopics && (trainingMode !== 'price_objection' || (isKnown(profile.price_brand_a) && isKnown(profile.price_brand_b) && isKnown(profile.price_comparison_aspect))) && <SalesSuggestions key={trainingMode + JSON.stringify(preparedForPractice)} trainingMode={trainingMode} profile={preparedForPractice} background={background || undefined} onItems={scripts => { const key = JSON.stringify(preparedForPractice); suggestions.current = { key, scripts }; onScriptsChange?.(key, scripts) }} />}
+    {canPrepareTopics && <SalesSuggestions key={trainingMode + JSON.stringify(preparedForPractice)} trainingMode={trainingMode} profile={preparedForPractice} background={background || undefined} onItems={scripts => { const key = JSON.stringify(preparedForPractice); suggestions.current = { key, scripts }; onScriptsChange?.(key, scripts) }} />}
     <p className="text-xs text-gray-500">{isFollowUp ? '回访模拟会基于客户历史与当前进度展开；未填写的信息保持未知。' : trainingMode === 'price_objection' ? '未填资料保持未知。价格模式中客户会持续关注价格顾虑，不编造报价、优惠或竞品价格。' : '未填资料保持未知。模拟设定：客户沟通谨慎、适度追问，依据你的回应调整态度。'}</p>
     <button type="button" disabled={!ready || starting} onClick={() => void start()} className="w-full rounded-lg bg-primary p-3 font-medium text-white disabled:opacity-40">{!ready ? '请先补充必填信息' : starting ? '正在进入对练…' : isFollowUp ? '开始回访对练' : trainingMode === 'price_objection' ? '价格比较已完整，开始对练' : '直接进入对练'}</button>
     {!ready && <p className="text-sm text-gray-500">还需填写：{missingRequiredLabels.join('、')}。</p>}

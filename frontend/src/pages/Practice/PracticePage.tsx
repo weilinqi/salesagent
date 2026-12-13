@@ -261,6 +261,7 @@ const PracticePage = () => {
   }
 
   const startPractice = async (profile: PreparationProfile, background?: Background, preparedTopics?: PreparedTopic[], scripts?: string[]) => {
+    const startedAt = Date.now()
     setIsStarting(true)
     setStartError(null)
     try {
@@ -281,6 +282,10 @@ const PracticePage = () => {
         JSON.stringify(restoredHistory.current) !== JSON.stringify(restoreProfile(profile))
       if (!customerRow && (draftOrigin === 'manual' || editedHistory)) {
         setProfileHistory(saveProfileHistory(user?.id, profile, trainingMode))
+      }
+      const sessionId = usePracticeStore.getState().currentSession?.id
+      if (sessionId) {
+        try { sessionStorage.setItem(`practice-timer-started-at:${sessionId}`, String(startedAt)) } catch { /* Storage is optional. */ }
       }
       navigate('/practice/chat')
     } catch (error) {
@@ -405,7 +410,7 @@ const PracticePage = () => {
                     <button
                       type="button"
                       onClick={() => navigate('/customers')}
-                      className="rounded-lg bg-cyan-500 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-cyan-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700"
+                      className="practice-press-spring rounded-lg border border-[#2E6BF0] bg-[#2E6BF0] px-4 py-2 text-sm font-medium text-white hover:bg-[#245BD2] disabled:opacity-50"
                     >
                       客户列表
                     </button>
@@ -415,7 +420,7 @@ const PracticePage = () => {
                       type="button"
                       onClick={() => void openFollowUpArchive()}
                       disabled={isOpeningFollowUpArchive}
-                      className="whitespace-nowrap rounded-lg bg-indigo-600 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
+                      className="whitespace-nowrap rounded-lg border border-indigo-600 bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
                       title="已回访会显示完整纪要；尚未回访会显示回访建议"
                     >
                       {isOpeningFollowUpArchive ? '正在生成 PDF…' : '回访纪要 PDF'}
@@ -424,7 +429,7 @@ const PracticePage = () => {
                   <button
                     type="button"
                     onClick={() => setShowVoiceSelector(true)}
-                    className="rounded-lg bg-violet-600 px-5 py-2.5 text-base font-semibold text-white shadow-sm hover:bg-violet-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700"
+                    className="practice-press-spring rounded-lg border border-[#C7D9F5] bg-[#EAF2FF] px-4 py-2 text-sm font-medium text-[#23456B] hover:bg-[#DCEAFF] disabled:opacity-50"
                   >
                     AI 声线选择：{VOICE_OPTIONS.find(item => item.id === effectiveVoice)?.name || '默认男声'}
                   </button>
@@ -434,7 +439,7 @@ const PracticePage = () => {
                     aria-expanded={showProfileHistory}
                     aria-controls="practice-profile-history"
                     onClick={() => setShowProfileHistory(value => !value)}
-                    className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+                    className="practice-press-spring rounded-lg border border-[#C7D9F5] bg-[#EAF2FF] px-4 py-2 text-sm font-medium text-[#23456B] hover:bg-[#DCEAFF] disabled:opacity-50"
                   >
                     {showProfileHistory ? '收起历史填写' : '历史填写'}
                   </button>

@@ -6,11 +6,13 @@ type SuggestionItem = { title: string; speech: string }
 
 function localSuggestions(trainingMode: 'full' | 'rejection' | 'price_objection' | 'follow_up', profile: PreparationProfile): SuggestionItem[] {
   if (trainingMode === 'price_objection') {
-    const brandA = profile.price_brand_a || '当前方案'
-    const brandB = profile.price_brand_b || '对比方案'
+    const brandA = profile.price_brand_a
+    const brandB = profile.price_brand_b
     const aspect = profile.price_comparison_aspect || '价格'
     return [
-      { title: '先问清比较对象', speech: `您说${brandA}比${brandB}贵，主要是${aspect}上的差距，还是课程内容也不一样？` },
+      { title: '先问清比较对象', speech: brandA && brandB
+        ? `您说${brandA}比${brandB}贵，主要是${aspect}上的差距，还是课程内容也不一样？`
+        : `您提到价格方面有顾虑，方便说说主要在和哪个方案比较、差在哪一项吗？` },
       { title: '确认最在意的结果', speech: '除了费用，这门课达到什么效果会让您觉得值得？' },
       { title: '拆开看费用', speech: `如果把${aspect}和包含的服务分开看，您最想先确认哪一部分？` },
       { title: '了解预算范围', speech: '方便说说您目前大概希望把预算控制在什么范围吗？' },

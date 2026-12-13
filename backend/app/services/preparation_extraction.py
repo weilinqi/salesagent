@@ -32,6 +32,18 @@ ALIASES = {
     'price_concern': ['price_concern', '客户的具体价格顾虑', '价格顾虑'],
 }
 
+SUBJECTS = ('数学', '英语', '语文', '物理', '化学', '生物', '历史', '地理', '政治', '科学')
+
+
+def subjects_in(text):
+    return '、'.join(subject for subject in SUBJECTS if subject in text)
+
+
+def course_for_subject(subject):
+    """Offer a generic editable course only when the subject is recognizable."""
+    recognized = subjects_in(subject)
+    return f'{recognized}课程' if recognized else ''
+
 def parse_extraction(raw):
     if not isinstance(raw, str):
         raise ValueError('Invalid model output')
@@ -66,6 +78,9 @@ def parse_extraction(raw):
 def extract_explicit_information(message):
     """Only recover explicit labelled values and narrow sales sentence patterns."""
     result = {}
+    mentioned_subjects = subjects_in(message)
+    if mentioned_subjects:
+        result['subject'] = mentioned_subjects
     school_name = extract_school(message)
     if school_name:
         result['school'] = school_name
@@ -74,6 +89,8 @@ def extract_explicit_information(message):
     grades = []
     for clause in clauses:
         clause = clause.strip()
+        if not clause:
+            continue
         contact = re.sub(r'^(?:沟通联系人|家长联系人|联系人)(?:是|为|[:：])\s*', '', clause)
         candidate = {'customer_name': contact}
         fill_contact_details(candidate)
@@ -83,6 +100,18 @@ def extract_explicit_information(message):
                                     r'(小学|初中|高中)?([一二三四五六七八九十\d]{1,3}年级|初[一二三]|高[一二三])', clause)
         if grade_phrase:
             grades.append(''.join(grade_phrase.groups(default='')))
+        embedded_grade = re.search(r'(小学|初中|高中)[一二三四五六七八九十\d]{1,2}年级|[初高][一二三]', clause)
+        if embedded_grade:
+            grades.append(embedded_grade[0])
+        conversation = re.match(r'^(?:与|跟|向)(.+?)(?:沟通|交流|介绍|推荐|推销)', clause)
+        if conversation and re.search(r'家长|爸爸|妈妈|学生|客户', conversation[1]):
+            result.setdefault('target', conversation[1].strip())
+        learning = re.match(r'^(?:孩子|学生|学员)(.+(?:较弱|薄弱|困难|跟不上|需提高|需要提高|想提高|想提升|需要提升).*)$', clause)
+        if learning:
+            result.setdefault('needs', clause)
+        practice_goal = re.match(r'^(?:本次|这次)(?:沟通)?(?:想|希望|计划|准备|目标(?:是|为|[:：]))\s*(.+)$', clause)
+        if practice_goal:
+            result.setdefault('goal', practice_goal[1].strip())
         for key, aliases in ALIASES.items():
             for alias in aliases:
                 match = re.match(re.escape(alias) + r'\s*[:：]\s*(.+)$', clause)

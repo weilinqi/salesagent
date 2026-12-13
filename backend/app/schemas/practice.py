@@ -221,10 +221,12 @@ class DashboardStats(BaseModel):
     """Dashboard statistics schema"""
     total_sessions: int = 0
     total_time_minutes: int = 0
+    total_time_seconds: int = 0
     avg_score: Optional[float] = None
     improvement_rate: float = 0.0
     this_week_sessions: int = 0
     this_week_time: int = 0
+    this_week_time_seconds: int = 0
     this_week_score: Optional[float] = None
     streak_days: int = 0
 

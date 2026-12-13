@@ -16,7 +16,7 @@ from app.core.security import get_current_user, get_current_user_optional
 from app.models.user import User
 from app.models.practice import (
     Scenario, PracticeSession, AIClientRole,
-    PracticeMessage, PracticeSummary, PracticeReport, PracticeTopic, PracticeFinalEvaluation,
+    PracticeMessage, PracticeSummary, PracticeReport, PracticeTopic, PracticeFinalEvaluation, PracticeTimer,
 )
 from app.services.conversation.topics import prepare_topics, question_key
 from app.schemas.practice import (
@@ -363,11 +363,16 @@ class TimerReport(BaseModel):
     paused_seconds: int = 0
 
 
+def _timer_seconds(db: Session, session_ids: list[str]) -> dict[str, int]:
+    if not session_ids:
+        return {}
+    return {row.session_id: int(row.seconds or 0) for row in db.query(PracticeTimer).filter(
+        PracticeTimer.session_id.in_(session_ids)).all()}
+
+
 @router.get("/sessions/{session_id}/timer")
 async def get_practice_timer(session_id: UUID, db: Session = Depends(get_db)):
     """读取该会话已累计的练习秒数（重新进入对话时用来续上计时）。"""
-    from app.models.practice import PracticeTimer
-
     session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
@@ -388,8 +393,6 @@ async def report_practice_timer(session_id: UUID, payload: TimerReport,
     前端每 30 秒上报一次，取「历史最大值」而不是累加，
     这样重复上报、页面刷新都不会把时长算重。
     """
-    from app.models.practice import PracticeTimer
-
     session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
@@ -1060,6 +1063,7 @@ async def list_sessions(
     # Build session list with scenario info + real aggregates
     session_items = []
     scores = _session_scores(db, [s.id for s in sessions])
+    timer_seconds = _timer_seconds(db, [s.id for s in sessions])
     for s in sessions:
         scenario = db.query(Scenario).filter(Scenario.id == str(s.scenario_id)).first()
         score = scores.get(s.id)
@@ -1069,10 +1073,7 @@ async def list_sessions(
             .filter(PracticeMessage.session_id == s.id)
             .count()
         )
-        # Real duration
-        duration_minutes = 0
-        if s.started_at and s.ended_at:
-            duration_minutes = int((s.ended_at - s.started_at).total_seconds() / 60)
+        duration_minutes = timer_seconds.get(s.id, 0) // 60
         session_items.append(SessionListItem(
             id=s.id,
             scenario_id=s.scenario_id,
@@ -1125,10 +1126,9 @@ async def get_dashboard_stats(
 
     # Total time
     sessions_for_time = query.all()
-    total_time_minutes = 0
-    for s in sessions_for_time:
-        if s.started_at and s.ended_at:
-            total_time_minutes += int((s.ended_at - s.started_at).total_seconds() / 60)
+    timer_seconds = _timer_seconds(db, [s.id for s in sessions_for_time])
+    total_time_seconds = sum(timer_seconds.values())
+    total_time_minutes = total_time_seconds // 60
 
     # Real avg score from PracticeSummary.overall_score
     completed_session_ids = [
@@ -1143,10 +1143,8 @@ async def get_dashboard_stats(
     week_ago = now - timedelta(days=7)
     this_week_query = query.filter(PracticeSession.created_at >= week_ago)
     this_week_sessions = this_week_query.count()
-    this_week_time = 0
-    for s in this_week_query.all():
-        if s.started_at and s.ended_at:
-            this_week_time += int((s.ended_at - s.started_at).total_seconds() / 60)
+    this_week_time_seconds = sum(timer_seconds.get(s.id, 0) for s in this_week_query.all())
+    this_week_time = this_week_time_seconds // 60
 
     this_week_scores = [scores[s.id] for s in this_week_query.all() if s.id in scores]
     this_week_score = round(sum(this_week_scores) / len(this_week_scores), 1) if this_week_scores else avg_score
@@ -1182,10 +1180,12 @@ async def get_dashboard_stats(
     return DashboardStats(
         total_sessions=total_sessions,
         total_time_minutes=total_time_minutes,
+        total_time_seconds=total_time_seconds,
         avg_score=avg_score,
         improvement_rate=improvement_rate,
         this_week_sessions=this_week_sessions,
         this_week_time=this_week_time,
+        this_week_time_seconds=this_week_time_seconds,
         this_week_score=this_week_score,
         streak_days=streak_days
     )
@@ -1232,10 +1232,7 @@ async def get_history_stats(
             )
 
         # 真实时长
-        duration = 0
-        for s in sessions:
-            if s.started_at and s.ended_at:
-                duration += int((s.ended_at - s.started_at).total_seconds() / 60)
+        duration = sum(_timer_seconds(db, session_ids).values()) // 60
 
         # 真实平均分
         scores = list(_session_scores(db, [s.id for s in completed]).values())

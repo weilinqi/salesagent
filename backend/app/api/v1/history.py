@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from app.database import get_db
 from app.models.user import User
-from app.models.practice import PracticeSession, PracticeSummary
+from app.models.practice import PracticeSession, PracticeSummary, PracticeTimer
 from app.core.security import get_current_user
 
 router = APIRouter(prefix="/users/me/history", tags=["练习历史"])
@@ -97,14 +97,13 @@ async def get_practice_history(
     sessions = query.order_by(
         PracticeSession.created_at.desc()
     ).offset((page - 1) * page_size).limit(page_size).all()
+    timer_seconds = {row.session_id: int(row.seconds or 0) for row in db.query(PracticeTimer).filter(
+        PracticeTimer.session_id.in_([session.id for session in sessions])).all()} if sessions else {}
 
     # Build response
     history_data = []
     for session in sessions:
-        # Calculate duration
-        duration = 0
-        if session.started_at and session.ended_at:
-            duration = int((session.ended_at - session.started_at).seconds / 60)
+        duration = timer_seconds.get(session.id, 0) // 60
 
         # Get latest score if summary exists
         score = None
@@ -146,21 +145,19 @@ async def get_history_summary(
     """
     now = datetime.utcnow()
 
-    def get_summary(days: int) -> dict:
-        start = now - timedelta(days=days)
-        sessions = db.query(PracticeSession).filter(
-            PracticeSession.user_id == current_user.id,
-            PracticeSession.created_at >= start
-        ).all()
+    def get_summary(days: int | None) -> dict:
+        query = db.query(PracticeSession).filter(PracticeSession.user_id == current_user.id)
+        if days is not None:
+            query = query.filter(PracticeSession.created_at >= now - timedelta(days=days))
+        sessions = query.all()
+        timer_seconds = {row.session_id: int(row.seconds or 0) for row in db.query(PracticeTimer).filter(
+            PracticeTimer.session_id.in_([session.id for session in sessions])).all()} if sessions else {}
 
-        total_duration = 0
         total_messages = 0
         completed = 0
         scores = []
 
         for s in sessions:
-            if s.started_at and s.ended_at:
-                total_duration += (s.ended_at - s.started_at).seconds / 60
             total_messages += s.message_count or 0
             if s.status == 'completed':
                 completed += 1
@@ -177,7 +174,7 @@ async def get_history_summary(
         return {
             "sessions": len(sessions),
             "completed": completed,
-            "duration_minutes": int(total_duration),
+            "duration_minutes": sum(timer_seconds.values()) // 60,
             "messages": total_messages,
             "avg_score": round(avg_score, 1) if avg_score else None
         }
@@ -185,12 +182,5 @@ async def get_history_summary(
     return {
         "last_30_days": get_summary(30),
         "last_90_days": get_summary(90),
-        "all_time": {
-            "sessions": db.query(PracticeSession).filter(
-                PracticeSession.user_id == current_user.id
-            ).count(),
-            "duration_minutes": 0,
-            "messages": 0,
-            "avg_score": None
-        }
+        "all_time": get_summary(None)
     }
