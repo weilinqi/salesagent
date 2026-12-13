@@ -329,13 +329,13 @@ function DestinationScene({ destination }: { destination: NonNullable<NonNullabl
 
   if (destination === 'customer-confirmed') return <div className="min-h-[22rem] bg-white p-5 text-slate-800">
     <div className="flex items-start justify-between"><div><p className="text-xl font-bold">客户管理</p><p className="mt-1 text-xs text-slate-500">周末班咨询跟进表（教学示例）</p></div><span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">待确认内容已处理</span></div>
-    <div className="mt-5 overflow-hidden rounded-xl border border-slate-200"><div className="grid grid-cols-4 bg-slate-50 px-3 py-3 text-xs font-semibold text-slate-600"><span>家长姓名</span><span>意向课程</span><span>沟通摘要</span><span>下次回访</span></div><div className="grid grid-cols-4 px-3 py-4 text-xs"><span>林女士</span><span>初二数学周末小班</span><span>希望先试听</span><span>2026-12-05</span></div></div>
+    <div className="mt-5 overflow-hidden rounded-xl border border-slate-200"><div className="grid grid-cols-4 bg-slate-50 px-3 py-3 text-xs font-semibold text-slate-600"><span>家长姓名</span><span>意向课程</span><span>沟通摘要</span><span>下次回访</span></div><div className="grid grid-cols-4 px-3 py-4 text-xs"><span>张三</span><span>初二数学周末小班</span><span>希望先试听</span><span>2026-12-05</span></div></div>
     <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">黄色待确认内容已保存，表格可继续搜索、编辑或发起回访。</p>
   </div>
 
   if (destination === 'customer-search-results') return <div className="min-h-[22rem] bg-white p-5 text-slate-800">
-    <div className="flex gap-2"><div className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm">林女士</div><button type="button" className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white">搜索</button></div><p className="mt-3 text-xs text-slate-500">找到 1 条匹配客户记录</p>
-    <div className="mt-3 overflow-hidden rounded-xl border border-slate-200"><div className="grid grid-cols-4 bg-slate-50 px-3 py-3 text-xs font-semibold text-slate-600"><span>家长姓名</span><span>意向课程</span><span>沟通摘要</span><span>操作</span></div><div className="grid grid-cols-4 px-3 py-4 text-xs"><span>林女士</span><span>初二数学周末小班</span><span>希望先试听</span><button type="button" className="w-fit rounded bg-blue-600 px-2 py-1 text-[11px] text-white">回访</button></div></div>
+    <div className="flex gap-2"><div className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm">张三</div><button type="button" className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white">搜索</button></div><p className="mt-3 text-xs text-slate-500">找到 1 条匹配客户记录</p>
+    <div className="mt-3 overflow-hidden rounded-xl border border-slate-200"><div className="grid grid-cols-4 bg-slate-50 px-3 py-3 text-xs font-semibold text-slate-600"><span>家长姓名</span><span>意向课程</span><span>沟通摘要</span><span>操作</span></div><div className="grid grid-cols-4 px-3 py-4 text-xs"><span>张三</span><span>初二数学周末小班</span><span>希望先试听</span><button type="button" className="w-fit rounded bg-blue-600 px-2 py-1 text-[11px] text-white">回访</button></div></div>
   </div>
 
   return <div className="min-h-[22rem] bg-white p-6 text-sm text-slate-700">{destination}</div>

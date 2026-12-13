@@ -12,7 +12,7 @@ import { usePracticeStore } from '../../stores/practiceStore'
 import { useAuth } from '../../contexts/AuthContext'
 import { RoleConfig, PracticeSessionContext, PreparedTopic } from '../../api/practice'
 import customerTableApi from '../../api/customerTables'
-import CustomerPicker, { type CustomerRowRef } from '../../components/business/practice/CustomerPicker'
+import type { CustomerRowRef } from '../../components/business/practice/CustomerPicker'
 
 import VoiceSelector, { VOICE_OPTIONS } from '../../components/business/practice/VoiceSelector'
 import { defaultVoiceForProfile } from '../../components/business/practice/defaultVoice'
@@ -103,10 +103,8 @@ const PracticePage = () => {
   const initialRow = previous?.customerContext?.preparation ? entryRow : undefined
   const [customerRow, setCustomerRow] = useState<CustomerRowRef | undefined>(initialRow)
   const [draftOrigin, setDraftOrigin] = useState<'table' | 'manual' | 'history'>(initialRow ? 'table' : 'manual')
-  const [pickerOpen, setPickerOpen] = useState(false)
   const draftBeforeTable = useRef<{ profile: Partial<PreparationProfile>; origin: 'manual' | 'history' } | null>(null)
-  const activeSourceClass = 'rounded-lg border border-primary bg-blue-50 px-3 py-2 text-sm text-primary'
-  const idleSourceClass = 'rounded-lg border px-3 py-2 text-sm text-gray-700 hover:bg-gray-50'
+
   const loadRequest = useRef<AbortController | null>(null)
   const isFollowUp = previous?.customerContext?.training_mode === 'follow_up' || Boolean(previous?.customerContext?.follow_up || previous?.userContext?.follow_up || followUpRow?.rowId)
   const { user } = useAuth()
@@ -178,7 +176,26 @@ const PracticePage = () => {
   const [followUpArchiveUrl, setFollowUpArchiveUrl] = useState('')
   const archiveRequest = useRef<AbortController | null>(null)
   const archiveScripts = useRef<{ key: string; scripts: string[] } | null>(null)
+  const lastSavedFollowUpPreparation = useRef('')
   useEffect(() => () => archiveRequest.current?.abort(), [])
+  useEffect(() => {
+    if (trainingMode !== 'follow_up' || !customerRow || !followUpBackground) return
+    const profile = { ...draft, goal: draft.follow_up_expectation || draft.goal }
+    const savedScripts = archiveScripts.current
+    const preparation = {
+      profile,
+      background: followUpBackground,
+      bubbles: savedScripts?.key === JSON.stringify(profile) ? savedScripts.scripts : [],
+    }
+    const key = JSON.stringify({ tableId: customerRow.tableId, rowId: customerRow.rowId, preparation })
+    if (key === lastSavedFollowUpPreparation.current) return
+    const timer = window.setTimeout(() => {
+      void customerTableApi.saveFollowUpPreparation(customerRow.tableId, customerRow.rowId, preparation)
+        .then(() => { lastSavedFollowUpPreparation.current = key })
+        .catch(() => { /* Search-backed preparation is also saved with the archive request. */ })
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [customerRow, draft, followUpBackground, trainingMode])
   useEffect(() => () => { if (followUpArchiveUrl) URL.revokeObjectURL(followUpArchiveUrl) }, [followUpArchiveUrl])
   useEffect(() => {
     if (!showModuleSelection && isFollowUp && currentStep === 'select' && scenarios.length > 0 && autoSelectedEntry.current !== location.key) {
@@ -305,7 +322,6 @@ const PracticePage = () => {
     resetSession()
     setCurrentStep('select')
     changeDraft({}, 'manual')
-    setPickerOpen(false)
     setShowVoiceSelector(false)
     setTrainingMode('full')
     navigate('/practice', { replace: true, state: { showModuleSelection: true } })
@@ -412,6 +428,16 @@ const PracticePage = () => {
                   >
                     AI 声线选择：{VOICE_OPTIONS.find(item => item.id === effectiveVoice)?.name || '默认男声'}
                   </button>
+                  <button
+                    type="button"
+                    disabled={isStarting}
+                    aria-expanded={showProfileHistory}
+                    aria-controls="practice-profile-history"
+                    onClick={() => setShowProfileHistory(value => !value)}
+                    className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+                  >
+                    {showProfileHistory ? '收起历史填写' : '历史填写'}
+                  </button>
                   <button type="button" disabled={isStarting} onClick={handleReset}
                     className="text-sm text-gray-500 hover:text-gray-700"
                   >
@@ -419,23 +445,7 @@ const PracticePage = () => {
                   </button>
                 </div>
               </div>
-              <div className="mt-5 rounded-lg border p-3">
-                <h3 className="mb-2 text-sm font-semibold">客户资料来源</h3>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" disabled={isStarting} onClick={() => setPickerOpen(true)} className={draftOrigin === 'table' ? activeSourceClass : idleSourceClass}>表格填写</button>
-                  <button type="button" disabled={isStarting} onClick={() => setShowProfileHistory(value => !value)} aria-expanded={showProfileHistory} aria-controls="practice-profile-history" className={showProfileHistory ? activeSourceClass : idleSourceClass}>历史填写</button>
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-600">
-                  <span>{draftOrigin === 'history' ? '已使用本模块的历史填写' : draftOrigin === 'table' ? `当前使用表格资料${customerRow?.tableName ? ` · ${customerRow.tableName}` : ''}` : '可直接填写下方资料，或粘贴一段招生沟通情况。'}</span>
-                  {draftOrigin === 'table' && (
-                    <button type="button" disabled={isStarting} className="text-primary hover:underline"
-                      onClick={() => changeDraft(draftBeforeTable.current?.profile || {}, draftBeforeTable.current?.origin || 'manual')}>
-                      移除表格资料
-                    </button>
-                  )}
-                </div>
-                <CustomerPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onPick={row => void loadRow(row)} />
-              </div>
+
               {showProfileHistory && (
                 <div id="practice-profile-history" className="mt-4 rounded-lg border border-blue-100 bg-blue-50/50 p-4" aria-label="历史填写记录">
                   <h3 className="mb-3 text-sm font-semibold text-gray-800">{moduleTitle} · 历史填写</h3>
@@ -477,7 +487,16 @@ const PracticePage = () => {
             </div>
 
             {loadingRow ? <p role="status" className="rounded-lg bg-blue-50 p-4 text-sm text-blue-800">正在读取所选客户记录…</p> :
-              <CustomerPreparation key={preparationRevision} trainingMode={trainingMode} onProfileChange={setDraft} onBackgroundChange={setFollowUpBackground} onScriptsChange={(key, scripts) => { archiveScripts.current = { key, scripts } }} initialProfile={draft} onStart={startPractice} starting={isStarting} />}
+              <CustomerPreparation
+                key={preparationRevision}
+                trainingMode={trainingMode}
+                onProfileChange={setDraft}
+                onBackgroundChange={setFollowUpBackground}
+                onScriptsChange={(key, scripts) => { archiveScripts.current = { key, scripts } }}
+                initialProfile={draft}
+                onStart={startPractice}
+                starting={isStarting}
+              />}
             {showVoiceSelector && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="AI 声线选择">
               <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
                 <div className="mb-5 flex items-center justify-between gap-4">

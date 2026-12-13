@@ -90,20 +90,15 @@ const profile = name => ({
 const button = (tree, label) => nodes(tree).find(node => node.type === 'button' && text(node) === label)
 const form = tree => nodes(tree).find(node => node.type === 'CustomerPreparation').props
 
-test('manual entry is the default and a table row can be removed to restore the manual draft', async () => {
+test('manual entry is the default and no inline customer picker is rendered', async () => {
   const app = setup(undefined, null)
   let tree = await app.render()
   nodes(tree).find(node => node.type === 'button' && text(node).startsWith('价格异议处理')).props.onClick()
   tree = await app.render()
   assert.ok(!button(tree, '外部填写'))
+  assert.ok(!button(tree, '从客户列表选择'))
+  assert.equal(form(tree).sourceControls, undefined)
   form(tree).onProfileChange(profile('手动录入'))
-  tree = await app.render()
-  button(tree, '表格填写').props.onClick()
-  tree = await app.render()
-  await nodes(tree).find(node => node.props?.open && node.props?.onPick).props.onPick({ tableId: 't', rowId: 'r' })
-  tree = await app.render()
-  assert.equal(form(tree).initialProfile.customer_name, 'r')
-  button(tree, '移除表格资料').props.onClick()
   tree = await app.render()
   assert.deepEqual(form(tree).initialProfile, profile('手动录入'))
   await form(tree).onStart(form(tree).initialProfile)
