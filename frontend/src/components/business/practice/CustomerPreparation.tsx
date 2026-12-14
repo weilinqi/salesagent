@@ -225,6 +225,13 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const isFollowUp = trainingMode === 'follow_up'
   const visibleFields = trainingMode === 'price_objection' ? priceObjectionFields : isFollowUp ? followUpFields : standardFields
   const extrasRows = parseExtras(profile.extras)
+  // 沟通记录单独成行放进补充信息；回访模式下它已经在「历史沟通摘要」里，避免重复
+  const supplementRows = [
+    ...(profile.history_summary.trim() && !visibleFields.some(([key]) => key === 'history_summary')
+      ? [{ label: '沟通记录', value: profile.history_summary.trim() }]
+      : []),
+    ...extrasRows,
+  ]
   const missingRequiredFields = visibleFields.filter(([key, , requirement]) => requirement === '必填' && !(
     trainingMode === 'price_objection' ? priceFieldReady(key) : isKnown(profile[key])
   ))
@@ -412,9 +419,9 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         </div>
         <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-normal text-emerald-700">客户表格 · 内部</span>
       </div>
-      {extrasRows.length > 0 ? (
+      {supplementRows.length > 0 ? (
         <ul className="divide-y divide-gray-100 px-4 text-sm">
-          {extrasRows.map((row, index) => (
+          {supplementRows.map((row, index) => (
             <li key={`${row.label}-${index}`} className="flex flex-col gap-1 py-2 sm:flex-row sm:gap-3">
               <span className="shrink-0 text-gray-500 sm:w-52">{row.label}</span>
               <span className="min-w-0 flex-1 break-words text-gray-900">{row.value}</span>
