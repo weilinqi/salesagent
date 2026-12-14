@@ -1,4 +1,5 @@
 import io
+import asyncio
 import unittest
 from unittest.mock import AsyncMock, patch
 from pypdf import PdfReader
@@ -30,6 +31,24 @@ class MaterialTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('某老师履历',text)
         links = [str(a.get_object().get('/A',{}).get('/URI','')) for page in reader.pages for a in page.get('/Annots',[])]
         self.assertEqual(len(links),2)
+
+    async def test_identical_research_requests_share_llm_and_search_work(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def run_research(*_args, **_kwargs):
+            started.set()
+            await release.wait()
+            return {'sources': [], 'insights': []}
+
+        with patch('app.services.sales_material._research', new=AsyncMock(side_effect=run_research)) as work:
+            first = asyncio.create_task(research('示例学校', '数学课程'))
+            await started.wait()
+            second = asyncio.create_task(research('示例学校', '数学课程'))
+            await asyncio.sleep(0)
+            release.set()
+            self.assertEqual(await asyncio.gather(first, second), [{'sources': [], 'insights': []}] * 2)
+        self.assertEqual(work.await_count, 1)
 
     async def test_filters_wrong_entity_grade_and_subject_but_accepts_public_media(self):
         rows = [

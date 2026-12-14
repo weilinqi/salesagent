@@ -215,7 +215,7 @@ async def prepare_topics(profile: dict, background: dict | None = None) -> list[
                 [{"role": "system", "content": "你是销售教练，只输出 JSON。"},
                  {"role": "user", "content": build_topic_prompt(profile, background)}],
                 model="MiniMax-M3", temperature=0.3, max_tokens=900,
-            ), timeout=25)
+            ), timeout=18)
             generated = parse_topics(raw)
     except Exception as error:
         logging.getLogger(__name__).warning("Topic generation failed: %s", type(error).__name__)

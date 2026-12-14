@@ -141,15 +141,11 @@ export default function ReportPage() {
 
         {/* 总体评分 */}
         <div className="bg-white rounded-2xl shadow-sm p-8 mb-6">
-          <div className="flex items-center justify-center mb-6">
-            <div className="relative">
-              <div className="w-32 h-32 rounded-full bg-gradient-to-br from-primary to-primary/70 flex items-center justify-center">
-                <div className="text-center">
-                  <div className="text-4xl font-bold text-white">{report.overall_score}</div>
-                  <div className="text-sm text-white/80">综合评分 / 40</div>
-                </div>
-              </div>
-            </div>
+          <div className="mb-6 text-center">
+            <h2 className="text-2xl font-bold text-gray-900">综合评价</h2>
+            <p className="mt-2 text-4xl font-bold text-primary">
+              {report.overall_score}<span className="ml-1 text-base font-medium text-gray-500">/ 40 分</span>
+            </p>
           </div>
 
           {/* SPIN四项评分 */}

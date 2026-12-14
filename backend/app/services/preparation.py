@@ -90,6 +90,7 @@ class PreparationRequest(BaseModel):
 
 class BackgroundRequest(BaseModel):
     public_only: bool = False
+    context: str = Field(default='', max_length=3000)
     grade: str = Field(default='', max_length=1000)
     subject: str = Field(default='', max_length=1000)
     target: str = Field(default="", max_length=1000)
