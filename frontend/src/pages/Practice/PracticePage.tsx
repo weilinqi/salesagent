@@ -12,7 +12,7 @@ import { usePracticeStore } from '../../stores/practiceStore'
 import { useAuth } from '../../contexts/AuthContext'
 import { RoleConfig, PracticeSessionContext, PreparedTopic } from '../../api/practice'
 import customerTableApi from '../../api/customerTables'
-import type { CustomerRowRef } from '../../components/business/practice/CustomerPicker'
+import CustomerPicker, { type CustomerRowRef } from '../../components/business/practice/CustomerPicker'
 
 import VoiceSelector, { VOICE_OPTIONS } from '../../components/business/practice/VoiceSelector'
 import { defaultVoiceForProfile } from '../../components/business/practice/defaultVoice'
@@ -102,6 +102,8 @@ const PracticePage = () => {
   const entryRow = followUpRow || (previous?.userContext?.customer_table_source as CustomerRowRef | undefined)
   const initialRow = previous?.customerContext?.preparation ? entryRow : undefined
   const [customerRow, setCustomerRow] = useState<CustomerRowRef | undefined>(initialRow)
+  // 头部「从客户表格选择」弹窗开关
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [draftOrigin, setDraftOrigin] = useState<'table' | 'manual' | 'history'>(initialRow ? 'table' : 'manual')
   const draftBeforeTable = useRef<{ profile: Partial<PreparationProfile>; origin: 'manual' | 'history' } | null>(null)
 
@@ -428,6 +430,15 @@ const PracticePage = () => {
                   )}
                   <button
                     type="button"
+                    disabled={isStarting || loadingRow}
+                    onClick={() => setPickerOpen(true)}
+                    title="从客户管理导入的表格中选择一行，自动填入家长、学生和报名信息"
+                    className="practice-press-spring rounded-lg border border-[#C7D9F5] bg-[#EAF2FF] px-4 py-2 text-sm font-medium text-[#23456B] hover:bg-[#DCEAFF] disabled:opacity-50"
+                  >
+                    {loadingRow ? '正在读取客户…' : '从客户表格选择'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setShowVoiceSelector(true)}
                     className="practice-press-spring rounded-lg border border-[#C7D9F5] bg-[#EAF2FF] px-4 py-2 text-sm font-medium text-[#23456B] hover:bg-[#DCEAFF] disabled:opacity-50"
                   >
@@ -450,6 +461,15 @@ const PracticePage = () => {
                   </button>
                 </div>
               </div>
+
+              <CustomerPicker
+                open={pickerOpen}
+                onClose={() => setPickerOpen(false)}
+                onPick={(row) => {
+                  setPickerOpen(false)
+                  void loadRow(row)
+                }}
+              />
 
               {showProfileHistory && (
                 <div id="practice-profile-history" className="mt-4 rounded-lg border border-blue-100 bg-blue-50/50 p-4" aria-label="历史填写记录">
