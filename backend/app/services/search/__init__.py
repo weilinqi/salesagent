@@ -6,6 +6,8 @@ credentials are never returned in user-facing errors.
 import logging
 import asyncio
 import time
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 import httpx
 
@@ -20,6 +22,19 @@ logger = logging.getLogger(__name__)
 
 _SEARCH_CACHE: dict[tuple[str, int], tuple[float, list]] = {}
 _SEARCH_CACHE_TTL = 600
+_IN_FLIGHT: dict[tuple[asyncio.AbstractEventLoop, int, str, int], asyncio.Task[list]] = {}
+_BATCH_CLIENT: ContextVar[httpx.AsyncClient | None] = ContextVar('minimax_search_client', default=None)
+
+
+@asynccontextmanager
+async def search_batch():
+    """Share one connection pool across searches in a research request."""
+    async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0), trust_env=settings.MINIMAX_USE_PROXY) as client:
+        token = _BATCH_CLIENT.set(client)
+        try:
+            yield
+        finally:
+            _BATCH_CLIENT.reset(token)
 
 
 class SearchUnavailable(RuntimeError):
@@ -47,11 +62,26 @@ async def search_via_mcp(query: str, num_results: int = 5) -> list:
     cached = _SEARCH_CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] < _SEARCH_CACHE_TTL:
         return list(cached[1])
-    rows = await _search_minimax_keys(query, num_results, keys)
-    if rows:
-        _SEARCH_CACHE[cache_key] = (time.monotonic(), list(rows))
-        return rows
-    return []
+    batch_client = _BATCH_CLIENT.get()
+    in_flight_key = (asyncio.get_running_loop(), id(batch_client), *cache_key)
+    task = _IN_FLIGHT.get(in_flight_key)
+    if task is None:
+        task = asyncio.create_task(_search_minimax_keys(query, num_results, keys))
+        _IN_FLIGHT[in_flight_key] = task
+
+        def finish(completed: asyncio.Task[list]) -> None:
+            _IN_FLIGHT.pop(in_flight_key, None)
+            try:
+                rows = completed.result()
+            except BaseException:
+                return
+            if rows:
+                _SEARCH_CACHE[cache_key] = (time.monotonic(), list(rows))
+
+        task.add_done_callback(finish)
+    # A batch owns its client and cancels its searches when the request ends.
+    # Standalone searches can safely finish and populate the cache after a caller leaves.
+    return list(await (task if batch_client is not None else asyncio.shield(task)))
 
 
 async def _search_minimax_keys(query: str, num_results: int, keys: list[str]) -> list:
@@ -86,7 +116,15 @@ async def _search_once(query: str, num_results: int, key: str) -> list:
         raise SearchUnavailable("MiniMax 搜索地址必须使用中国站或国际站官方地址。")
 
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0), trust_env=settings.MINIMAX_USE_PROXY) as client:
+        client = _BATCH_CLIENT.get()
+        if client is None:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0), trust_env=settings.MINIMAX_USE_PROXY) as own_client:
+                response = await own_client.post(
+                    host + "/v1/coding_plan/search",
+                    headers={"Authorization": f"Bearer {key}", "MM-API-Source": "Minimax-MCP"},
+                    json={"q": query},
+                )
+        else:
             response = await client.post(
                 host + "/v1/coding_plan/search",
                 headers={"Authorization": f"Bearer {key}", "MM-API-Source": "Minimax-MCP"},

@@ -128,10 +128,65 @@ const spinStageStyles: Record<PreparedTopic['stage'], { label: string; badge: st
   I: { label: '影响', badge: 'bg-[#E2EBDD]' },
   N: { label: '价值', badge: 'bg-[#D9E8E6]' },
 }
+function localSpinTopics(profile: PreparationProfile): PreparedTopic[] {
+  const grade = profile.grade || '目前'
+  const subject = profile.subject || profile.product || '学习'
+  return [
+    { code: 'local_s', label: '现状', stage: 'S', priority: 'must',
+      question: `${grade}的${subject}目前是怎么安排的？`, why: '了解当前安排' },
+    { code: 'local_p', label: '问题', stage: 'P', priority: 'must',
+      question: `${subject}现在哪个部分最想解决？`, why: '确认主要问题' },
+    { code: 'local_i', label: '影响', stage: 'I', priority: 'should',
+      question: '如果这个问题暂时没有改善，会影响接下来的哪些安排？', why: '了解问题的影响' },
+    { code: 'local_n', label: '价值', stage: 'N', priority: 'should',
+      question: '如果先解决这个问题，您最希望看到什么变化？', why: '确认期望结果' },
+  ]
+}
 type ResearchSource = { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string }
 type PriceEvidence = { price: string; snippet: string; title: string; url: string; date?: string }
 type PriceComparison = { aspect: string; entries: { slot: string; brand: string; evidence: PriceEvidence[] }[]; market_reference: PriceEvidence[]; organized?: string[]; notice: string }
 export type Background = { digest_version?: number; roles?: Record<string, string>; insights?: { title: string; summary: string; caveat?: string; sources: ResearchSource[] }[]; search_key?: string; gaps?: string[]; basic_background?: string; organization: string; overview?: { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string } | null; sources: { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string }[]; notice: string; checked_at?: string; price_comparison?: PriceComparison }
+
+function fallbackPublicBackground(query: Record<string, string>): Background {
+  const stageText = `${query.grade || ''} ${query.context || ''}`
+  const middle = /初[一二三123]|初中|[789七八九]年级|^(?:7|8|9)\b/.test(stageText)
+  const high = !middle && /高[一二三123]|高中|(?:10|11|12)年级|^(?:10|11|12)\b/.test(stageText)
+  const sources: ResearchSource[] = []
+  const school = query.school || query.organization || ''
+  let organization = query.organization || school
+  if (school === '华二紫竹' && middle) {
+    organization = '上海民办圣华紫竹双语学校'
+    sources.push({ title: '上海民办圣华紫竹双语学校官网',
+      summary: '学校官网说明其原名为上海民办华二紫竹双语学校，设有小学和初中学段。',
+      url: 'https://www.shzzbs.com/', publisher: '学校官网', topic: '机构背景' })
+  }
+  if (middle || high || /小学|[1-6一二三四五六]年级/.test(stageText)) {
+    sources.push(middle || !high ? {
+      title: '教育部：义务教育课程方案和课程标准（2022年版）',
+      summary: '教育部公布的义务教育通用课程标准；不代表该学校的教学安排。',
+      url: 'https://www.moe.gov.cn/srcsite/A26/s8001/202204/t20220420_619921.html',
+      publisher: '中华人民共和国教育部', topic: '通用课程参考', date: '2022-04-21',
+    } : {
+      title: '教育部：普通高中课程方案和课程标准（2017年版2020年修订）',
+      summary: '教育部公布的普通高中通用课程标准；不代表该学校的教学安排。',
+      url: 'https://www.moe.gov.cn/srcsite/A26/s8001/202006/t20200603_462199.html',
+      publisher: '中华人民共和国教育部', topic: '通用课程参考', date: '2020-06-03',
+    })
+  }
+  const values = [query.organization, query.product, query.subject, query.grade, query.training_mode,
+    query.price_brand_a, query.price_brand_b, query.price_brand_c, query.price_comparison_aspect].map(value => value || '')
+  if (query.school || query.context) values.push(query.school || '')
+  if (query.context) values.push(query.context)
+  return { organization, sources, digest_version: 1,
+    overview: sources[0]?.topic === '机构背景' ? sources[0] : null,
+    insights: sources.length ? [{ title: '可直接查阅的公开资料',
+      summary: '在线检索暂不可用；已提供已知的学校官网或教育部通用课程来源。',
+      caveat: '通用课程标准不代表该校的具体教学安排。', sources }] : [],
+    basic_background: `已填写信息：学校：${school || '未填写'}；年级：${query.grade || '未填写'}；课程：${query.product || '未填写'}。学校事实尚未核实。`.slice(0, 1200),
+    gaps: ['在线检索暂不可用；已提供已填写信息与可用的公开来源。'],
+    notice: '通用课程资料仅供参考，请以原文及学校最新公布的信息为准。',
+    checked_at: new Date().toISOString(), search_key: `public:${JSON.stringify(values)}` }
+}
 
 function localPriceComparison(profile: PreparationProfile): PriceComparison | undefined {
   if (!profile.price_brand_a && !profile.price_brand_b) return undefined
@@ -196,6 +251,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const [topicError, setTopicError] = useState('')
   const [preparingTopics, setPreparingTopics] = useState(false)
   const topicRequest = useRef<AbortController | null>(null)
+  const lastTopicKey = useRef('')
 
   const suggestions = useRef<{ key: string; scripts: string[] } | null>(null)
   const [message, setMessage] = useState('')
@@ -205,6 +261,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const [error, setError] = useState('')
   const [background, setBackground] = useState<Background | null>(null)
   const [searching, setSearching] = useState(false)
+  const [searchProgress, setSearchProgress] = useState<{ percent: number; stage: string } | null>(null)
   const request = useRef<AbortController | null>(null)
   // 用户自己搜知识库：与"检索公开资料"完全分开，互不覆盖
   const [kbQuery, setKbQuery] = useState('')
@@ -247,6 +304,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const publicQuery = JSON.stringify({
     public_only: true, organization: (profile.school || profile.organization).trim(), school: profile.school.trim(), product: profile.product.trim(),
     grade: profile.grade.trim(), subject: profile.subject.trim(), training_mode: trainingMode,
+    context: [profile.needs.trim(), profile.extras.trim()].filter(Boolean).join(' '),
     price_brand_a: profile.price_brand_a.trim(), price_brand_b: profile.price_brand_b.trim(),
     price_brand_c: profile.price_brand_c.trim(), price_comparison_aspect: profile.price_comparison_aspect.trim(),
   })
@@ -262,20 +320,59 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     setBackground(null)
     setResearchError('')
     setSearching(canResearch)
+    setSearchProgress(canResearch ? { percent: 0, stage: '准备搜索' } : null)
     if (!canResearch) return
     const controller = new AbortController()
     researchRequest.current = controller
     const timer = setTimeout(async () => {
+      const payload = JSON.parse(publicQuery) as Record<string, string>
       try {
-        const { data } = await axios.post<Background>('/api/v1/practice/preparation/background',
-          JSON.parse(publicQuery), { signal: controller.signal, timeout: 75000 })
-        if (!controller.signal.aborted) setBackground(data)
-      } catch {
-        if (!controller.signal.aborted) setResearchError('公开资料检索失败，仍可使用已填写的信息开始对练。')
+        const { data: started } = await axios.post<{ job_id: string; progress: number; stage: string }>(
+          '/api/v1/practice/preparation/background/jobs', payload,
+          { signal: controller.signal, timeout: 15000 })
+        if (!controller.signal.aborted) setSearchProgress({ percent: started.progress, stage: started.stage })
+        while (!controller.signal.aborted) {
+          const { data: job } = await axios.get<{ status: 'running' | 'completed' | 'failed'; progress: number; stage: string; result?: Background }>(
+            `/api/v1/practice/preparation/background/jobs/${started.job_id}`,
+            { signal: controller.signal, timeout: 15000 })
+          if (controller.signal.aborted) return
+          setSearchProgress({ percent: job.progress, stage: job.stage })
+          if (job.status === 'completed') {
+            if (!job.result) throw new Error('Missing research result')
+            setBackground(job.result)
+            break
+          }
+          if (job.status === 'failed') throw new Error(job.stage || 'Research failed')
+          await new Promise(resolve => setTimeout(resolve, 500))
+        }
+      } catch (reason) {
+        if (!controller.signal.aborted) {
+          const status = axios.isAxiosError(reason) ? reason.response?.status : undefined
+          let recovered = false
+          if (status === 404 || status === 405 || status === 501) {
+            // Deployed backends may still expose the original one-shot route.
+            setSearchProgress({ percent: 5, stage: '正在使用兼容检索接口' })
+            try {
+              const { data } = await axios.post<Background>('/api/v1/practice/preparation/background',
+                payload, { signal: controller.signal, timeout: 65000 })
+              if (!controller.signal.aborted) {
+                setBackground(data)
+                setSearchProgress({ percent: 100, stage: '搜索完成' })
+                recovered = true
+              }
+            } catch { /* A cited local fallback remains available below. */ }
+          }
+          if (!controller.signal.aborted && !recovered) {
+            const fallback = fallbackPublicBackground(payload)
+            setBackground(fallback)
+            setSearchProgress({ percent: 100, stage: '已提供通用资料' })
+            setResearchError('在线检索暂不可用；已展示已填写信息及可用的公开来源。')
+          }
+        }
       } finally {
         if (!controller.signal.aborted) setSearching(false)
       }
-    }, 600)
+    }, 350)
     return () => { clearTimeout(timer); controller.abort() }
   }, [publicQuery, canResearch])
 
@@ -344,10 +441,13 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   }
   const preparedForPractice = isFollowUp ? { ...preparedBase, goal: profile.follow_up_expectation } : preparedBase
   const topicKey = JSON.stringify([trainingMode, preparedForPractice])
-  const canPrepareTopics = isKnown(profile.product) && isKnown(preparedForPractice.target)
+  const canPrepareTopics = (collected || isKnown(profile.product)) && isKnown(preparedForPractice.target)
   useEffect(() => {
     topicRequest.current?.abort()
-    setPreparedTopics([])
+    if (lastTopicKey.current !== topicKey || !canPrepareTopics) {
+      setPreparedTopics([])
+      lastTopicKey.current = topicKey
+    }
     setTopicError('')
     setPreparingTopics(false)
     if (!canPrepareTopics) return
@@ -359,7 +459,10 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         const topics = await practiceApi.prepareTopics(preparedForPractice, background || undefined, trainingMode, controller.signal)
         if (!controller.signal.aborted) setPreparedTopics(topics)
       } catch {
-        if (!controller.signal.aborted) setTopicError('提问清单暂未生成；仍可直接进入对练。')
+        if (!controller.signal.aborted) {
+          setPreparedTopics(localSpinTopics(preparedForPractice))
+          setTopicError('AI 提问暂不可用；已展示本地 SPIN 问题。')
+        }
       } finally {
         if (!controller.signal.aborted) setPreparingTopics(false)
       }
@@ -447,7 +550,9 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       )}
     </div>
 
-    {searching && <p role="status" className="text-sm text-blue-600">{trainingMode === 'price_objection' ? '正在检索品牌和市场价格资料…' : '正在检索客户背景资料…'}</p>}
+    {searchProgress && <p role="status" className="text-sm text-blue-600">
+      {`${searching ? '正在搜索' : '搜索完成'}… ${searchProgress.percent}%${searching ? ` · ${searchProgress.stage}` : ''}`}
+    </p>}
     <div id="sales-materials"  className="space-y-4">
 
     <div className="rounded-lg border p-3">
@@ -552,7 +657,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="font-medium text-gray-900">SPIN 提问清单</h3>
-          <p className="mt-1 text-sm text-gray-600">{canPrepareTopics ? '根据已填写的课程与沟通对象自动准备问题，进入对练后可逐项勾选。' : '填写课程与沟通对象后自动生成提问清单。'}</p>
+          <p className="mt-1 text-sm text-gray-600">{canPrepareTopics ? '根据已知场景自动准备问题，进入对练后可逐项勾选。' : '填写课程或使用 AI 整理场景后自动生成提问清单。'}</p>
         </div>
         {preparedTopics.length > 0 && <span className="text-xs text-gray-500">{preparedTopics.length} 个问题</span>}
       </div>

@@ -42,11 +42,21 @@ test('follow-up school is required, searches the school instead of the parent, a
   const h = harness(), searches = [], starts = []
   h.client.defaults.adapter = async config => {
     if (config.url.endsWith('/topics')) return reply(config, { topics: [] })
+    if (config.url.endsWith('/background/jobs')) {
+      const data = JSON.parse(config.data)
+      searches.push(data)
+      return reply(config, { job_id: String(searches.length), progress: 0, stage: '准备搜索' })
+    }
+    if (config.url.includes('/background/jobs/')) {
+      const data = searches[Number(config.url.split('/').at(-1)) - 1]
+      return reply(config, { status: 'completed', progress: 100, stage: '搜索完成', result: {
+        organization: data.organization, sources: [],
+        search_key: 'public:' + JSON.stringify([data.organization, data.product, data.subject, data.grade, data.training_mode,
+          data.price_brand_a, data.price_brand_b, data.price_brand_c, data.price_comparison_aspect, ...(data.school ? [data.school] : [])]),
+      } })
+    }
     const data = JSON.parse(config.data)
-    searches.push(data)
-    return reply(config, { organization: data.organization, sources: [],
-      search_key: 'public:' + JSON.stringify([data.organization, data.product, data.subject, data.grade, data.training_mode,
-        data.price_brand_a, data.price_brand_b, data.price_brand_c, data.price_comparison_aspect, ...(data.school ? [data.school] : [])]) })
+    throw new Error(`Unexpected request: ${config.url} ${JSON.stringify(data)}`)
   }
   const Page = h.load('components/business/practice/CustomerPreparation').default
   const props = { trainingMode: 'follow_up', starting: false,

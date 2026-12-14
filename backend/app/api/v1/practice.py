@@ -6,9 +6,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing import Optional, List
-from uuid import UUID
+from uuid import UUID, uuid4
 from pathlib import Path
 from datetime import datetime, timezone
+import asyncio
+import time
 
 from app.config import settings
 from app.database import get_db
@@ -1265,18 +1267,91 @@ async def prepare_customer(body: PreparationRequest):
 
 @router.post("/preparation/background")
 async def prepare_background(body: BackgroundRequest):
+    return await _prepare_background_result(body)
+
+
+async def _prepare_background_result(body: BackgroundRequest, progress=None):
     from app.services.sales_material import public_search_key, research
     needs = body.subject if body.public_only else body.needs
     target = body.grade if body.public_only else body.target
-    result = await research(
-        body.organization.strip(), body.product.strip(), needs.strip(), target.strip(),
-        body.training_mode, body.price_brand_a.strip(), body.price_brand_b.strip(),
-        body.price_brand_c.strip(), body.price_comparison_aspect.strip(), school=body.school.strip(), admissions=body.public_only,
-    )
+    options = {'school': body.school.strip(), 'admissions': body.public_only}
+    if progress is not None:
+        options['progress'] = progress
+    if body.context.strip():
+        options['school_context'] = body.context.strip()
+    try:
+        result = await research(
+            body.organization.strip(), body.product.strip(), needs.strip(), target.strip(),
+            body.training_mode, body.price_brand_a.strip(), body.price_brand_b.strip(),
+            body.price_brand_c.strip(), body.price_comparison_aspect.strip(), **options,
+        )
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning('Background research failed: %s', type(exc).__name__)
+        result = _fallback_background_result(body)
+        if progress is not None:
+            progress(98, '正在提供通用公开资料')
     if body.public_only:
         result["search_key"] = public_search_key(body.organization, body.product, body.subject, body.grade,
-            body.training_mode, body.price_brand_a, body.price_brand_b, body.price_brand_c, body.price_comparison_aspect, body.school)
+            body.training_mode, body.price_brand_a, body.price_brand_b, body.price_brand_c, body.price_comparison_aspect,
+            body.school, body.context)
     return result
+
+
+def _fallback_background_result(body: BackgroundRequest):
+    from app.services.sales_material import fallback_research, public_search_key
+    needs = body.subject if body.public_only else body.needs
+    target = body.grade if body.public_only else body.target
+    result = fallback_research(body.organization.strip(), body.product.strip(), needs.strip(),
+        target.strip(), body.school.strip(), body.context.strip())
+    if body.public_only:
+        result['search_key'] = public_search_key(body.organization, body.product, body.subject,
+            body.grade, body.training_mode, body.price_brand_a, body.price_brand_b,
+            body.price_brand_c, body.price_comparison_aspect, body.school, body.context)
+    return result
+
+
+_BACKGROUND_JOBS: dict[str, dict] = {}
+
+
+@router.post("/preparation/background/jobs")
+async def start_background_job(body: BackgroundRequest):
+    now = time.monotonic()
+    for key, old in list(_BACKGROUND_JOBS.items()):
+        if now - old['created_at'] > 900:
+            _BACKGROUND_JOBS.pop(key, None)
+    job_id = str(uuid4())
+    job = {'created_at': now, 'status': 'running', 'progress': 0, 'stage': '准备搜索'}
+    _BACKGROUND_JOBS[job_id] = job
+
+    def update(percent, stage):
+        job['progress'] = max(job['progress'], min(99, int(percent)))
+        job['stage'] = stage
+
+    async def run():
+        try:
+            job['result'] = await asyncio.wait_for(_prepare_background_result(body, update), timeout=90)
+            job.update(status='completed', progress=100, stage='搜索完成')
+        except asyncio.CancelledError:
+            job.update(status='failed', stage='搜索任务已中断')
+            raise
+        except asyncio.TimeoutError:
+            job['result'] = _fallback_background_result(body)
+            job.update(status='completed', progress=100, stage='公开搜索超时，已提供通用资料')
+        except Exception:
+            job['result'] = _fallback_background_result(body)
+            job.update(status='completed', progress=100, stage='已提供通用资料')
+
+    asyncio.create_task(run())
+    return {'job_id': job_id, 'progress': 0, 'stage': '准备搜索'}
+
+
+@router.get("/preparation/background/jobs/{job_id}")
+async def get_background_job(job_id: UUID):
+    job = _BACKGROUND_JOBS.get(str(job_id))
+    if not job:
+        raise HTTPException(status_code=404, detail='搜索任务不存在或已过期')
+    return {key: value for key, value in job.items() if key != 'created_at'}
 
 
 @router.post("/preparation/preview")
