@@ -28,6 +28,36 @@ HEADERS = {
 }
 FIELD_BY_HEADER = {header: field for field, headers in HEADERS.items() for header in headers}
 
+# 表头不完全一致时的兜底匹配：按顺序取第一条命中的规则，越具体的规则越靠前。
+# 注意：姓名类关键词只写「xx姓名」，不写裸的「学生/家长」，否则「孩子年级」
+# 会被误判成学生姓名、「家长顾虑」会被误判成家长姓名。
+KEYWORD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("student_name", ("学生姓名", "学员姓名", "孩子姓名", "学生名字", "学员名字")),
+    ("customer_name", ("家长姓名", "家长联系人", "联系人姓名", "客户姓名", "客户名", "姓名", "家长", "联系人")),
+    ("needs", ("学科状况", "学习状况", "学习情况", "学习需求", "学习困难", "客户需求", "痛点", "需求")),
+    ("grade", ("年级", "学段")),
+    ("subject", ("学科", "科目")),
+    ("enrollment_intent", ("报名意向", "续班意向", "续费意向", "意向程度", "报名或续班意向")),
+    ("enrolled_course", ("已报课程", "在读课程", "在读班型", "已报名课程")),
+    ("current_progress", ("当前进度", "跟进状态", "报名状态", "跟进进度", "跟进标签")),
+    ("preferences", ("顾虑", "关注点", "偏好")),
+    ("history_summary", ("沟通记录", "沟通备注", "跟进记录", "历史沟通", "备注")),
+    ("last_contact", ("最近联系", "上次联系", "最后跟进")),
+    ("next_step", ("下一步", "下次跟进")),
+    ("goal", ("练习目标", "回访目标", "本次目标")),
+    ("school", ("学校", "校区", "就读")),
+    ("organization", ("机构", "公司", "单位")),
+    ("product", ("意向课程", "拟推荐课程", "课程", "产品", "班型")),
+    ("target", ("沟通对象", "身份", "角色", "职务")),
+)
+
+
+def _match_by_keyword(text: str) -> str | None:
+    for field, keywords in KEYWORD_RULES:
+        if any(keyword in text for keyword in keywords):
+            return field
+    return None
+
 
 def enrollment_profile(columns, cells, uncertain=()):
     pending = {item.get("column_key") for item in uncertain if not item.get("reviewed")}
@@ -40,6 +70,9 @@ def enrollment_profile(columns, cells, uncertain=()):
         if not value or is_salesperson_column(column) or re.search("电话|手机|微信|邮箱|住址|员工|销售员|跟进人|负责人姓名", label):
             continue
         field = next((FIELD_BY_HEADER[name] for name in labels if name in FIELD_BY_HEADER), None)
+        if not field:
+            # 表头写法不标准时（如「孩子年级」「在读班型」）按关键词兜底
+            field = _match_by_keyword("".join(labels))
         if not field and any(re.search("沟通记录|跟进记录", name) for name in labels):
             field = "history_summary"
         if key in pending:
@@ -62,6 +95,8 @@ def enrollment_profile(columns, cells, uncertain=()):
         profile["customer_name"] = profile["student_name"]
     if profile.get("school"):
         profile.setdefault("organization", profile["school"])
+    if profile.get("organization"):
+        profile.setdefault("school", profile["organization"])
     profile.setdefault("target", "学生家长")
     fill_contact_details(profile)
     return PreparationProfile(**profile, industry="教育培训", extras="；".join(extras)[:1000])
