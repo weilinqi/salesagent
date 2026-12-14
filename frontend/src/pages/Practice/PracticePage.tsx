@@ -519,6 +519,9 @@ const PracticePage = () => {
                 onBackgroundChange={setFollowUpBackground}
                 onScriptsChange={(key, scripts) => { archiveScripts.current = { key, scripts } }}
                 initialProfile={draft}
+                sourceLabel={draftOrigin === 'table'
+                  ? `客户表格 · 内部${customerRow?.tableName ? ` · ${customerRow.tableName}` : ''}`
+                  : draftOrigin === 'history' ? '历史填写 · 内部' : '手填 · 内部'}
                 onStart={startPractice}
                 starting={isStarting}
               />}

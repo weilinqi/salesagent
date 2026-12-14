@@ -20,14 +20,24 @@ const commonFields: Field[] = [
   ['school', '学校', '必填'],
   ['grade', '学段／年级', '可选'],
 ]
+// 从客户表格带入的常见信息：放在对象信息里可见可改，均为可选，不阻塞开始对练
+const importedFields: Field[] = [
+  ['target', '沟通对象身份', '可选'],
+  ['student_name', '学生姓名', '可选'],
+  ['subject', '关注学科', '可选'],
+  ['enrolled_course', '已报课程', '可选'],
+  ['enrollment_intent', '报名／续班意向', '可选'],
+]
 const standardFields: Field[] = [
   ...commonFields,
+  ...importedFields,
   ['needs', '学习情况与需求', '可选'],
   ['product', '拟推荐课程或服务', '必填'],
   ['goal', '本次沟通目标', '必填'],
 ]
 const followUpFields: Field[] = [
   ...commonFields,
+  ...importedFields,
   ['history_summary', '历史沟通摘要', '可选'],
   ['current_progress', '当前进度', '可选'],
   ['product', '拟推荐课程或服务', '必填'],
@@ -35,6 +45,7 @@ const followUpFields: Field[] = [
 ]
 const priceObjectionFields: Field[] = [
   ...commonFields,
+  ...importedFields,
   ['product', '拟推荐课程或服务', '必填'],
   ...priceFields,
   ['goal', '本次沟通目标', '必填'],
@@ -140,7 +151,7 @@ function localPriceComparison(profile: PreparationProfile): PriceComparison | un
   }
 }
 
-export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange, onBackgroundChange, onScriptsChange }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; onBackgroundChange?: (value: Background | null) => void; onScriptsChange?: (key: string, scripts: string[]) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background, preparedTopics?: PreparedTopic[], scripts?: string[]) => Promise<void>; starting: boolean }) {
+export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange, onBackgroundChange, onScriptsChange, sourceLabel = '手填 · 内部' }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; onBackgroundChange?: (value: Background | null) => void; onScriptsChange?: (key: string, scripts: string[]) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background, preparedTopics?: PreparedTopic[], scripts?: string[]) => Promise<void>; starting: boolean; sourceLabel?: string }) {
   const [profile, setProfile] = useState<PreparationProfile>(() => {
     const restored = restoreProfile(initialProfile)
     if (trainingMode === 'follow_up') {
@@ -367,7 +378,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
       <div className="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
         <h3 className="text-base font-medium text-gray-900">{isFollowUp ? '客户信息 · 可直接修改' : '对象信息 · 可直接修改'}</h3>
-        <span className="rounded bg-gray-100 px-2 py-0.5 text-[10px] font-normal text-gray-500">手填 · 内部</span>
+        <span className={`rounded px-2 py-0.5 text-[10px] font-normal ${sourceLabel.startsWith('客户表格') ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>{sourceLabel}</span>
       </div>
       {visibleFields.map(([key, label, requirement]) => <label key={key} className="flex flex-col gap-2 border-b border-gray-100 px-4 py-3 last:border-b-0 sm:flex-row sm:items-start">
         <span className="shrink-0 text-sm text-gray-900 sm:w-52">{label} <span className={requirement === '必填' ? 'rounded bg-red-50 px-1.5 py-0.5 text-xs font-bold text-red-700 ring-1 ring-inset ring-red-200' : 'text-xs font-normal text-gray-400'}>{requirement}</span></span>
