@@ -236,7 +236,7 @@ def save_message_to_db(session_id: str, role: str, content: str,
             PracticeMessage.session_id == session_id,
         ).first() if message_id else None)
         if message is None:
-            message = PracticeMessage(id=str(uuid.uuid4()), session_id=session_id,
+            message = PracticeMessage(id=message_id or str(uuid.uuid4()), session_id=session_id,
                                       role=role, content=content)
             db.add(message)
         else:
@@ -318,27 +318,35 @@ async def generate_opening_message(scenario_name: str, scenario_id: str,
 # User message processing (background task)
 # =============================================================================
 
-async def _safe_update_spin_guidance(session_id: str) -> None:
+async def _safe_update_spin_guidance(session_id: str, context: Optional[list[dict]] = None) -> None:
     started_at = time.perf_counter()
+    context = context if context is not None else session_manager.get_context(session_id)
+    latest_reply = next((row for row in reversed(context)
+                         if row.get("role") in ("ai", "assistant")), {})
+    reply_id = latest_reply.get("id", "")
     try:
         await manager.send_message(session_id, {
-            "type": "spin_guidance_status", "data": {"status": "updating"}
+            "type": "spin_guidance_status", "data": {"status": "updating", "reply_id": reply_id}
         })
         from app.services.conversation.spin_guidance import update_guidance
-        guidance = await asyncio.wait_for(update_guidance(session_id), timeout=45)
+        try:
+            update = update_guidance(session_id, context)
+        except TypeError:
+            update = update_guidance(session_id)
+        guidance = await asyncio.wait_for(update, timeout=45)
         if not guidance:
             raise RuntimeError("empty_result")
         duration_ms = round((time.perf_counter() - started_at) * 1000)
         await manager.send_message(session_id, {
             "type": "spin_guidance_status",
-            "data": {"status": "updated", "duration_ms": duration_ms},
+            "data": {"status": "updated", "reply_id": reply_id, "duration_ms": duration_ms},
         })
     except asyncio.TimeoutError as error:
         logger.warning("SPIN guidance update timed out for session")
         duration_ms = round((time.perf_counter() - started_at) * 1000)
         await manager.send_message(session_id, {
             "type": "spin_guidance_status",
-            "data": {"status": "error", "reason": "timeout", "duration_ms": duration_ms},
+            "data": {"status": "error", "reply_id": reply_id, "reason": "timeout", "duration_ms": duration_ms},
         })
     except Exception as error:
         logger.exception("SPIN guidance agent unavailable")
@@ -347,6 +355,7 @@ async def _safe_update_spin_guidance(session_id: str) -> None:
             "type": "spin_guidance_status",
             "data": {
                 "status": "error",
+                "reply_id": reply_id,
                 "reason": "empty_result" if str(error) == "empty_result" else type(error).__name__,
                 "http_status": getattr(error, "http_status", None),
                 "duration_ms": duration_ms,
@@ -354,8 +363,14 @@ async def _safe_update_spin_guidance(session_id: str) -> None:
         })
 
 
-def _schedule_spin_guidance_update(session_id: str) -> asyncio.Task:
+def _schedule_spin_guidance_update(session_id: str) -> Optional[asyncio.Task]:
     """Keep only the newest pending analysis for a session to avoid stale/racing updates."""
+    context = session_manager.get_context(session_id)
+    last_reply = next((i for i in reversed(range(len(context)))
+                       if context[i]["role"] in ("ai", "assistant")), None)
+    if last_reply is None or not context[last_reply].get("id"):
+        return None
+    snapshot = [row.copy() for row in context[:last_reply + 1]]
     tasks = getattr(manager, "_spin_guidance_tasks", None)
     if not isinstance(tasks, dict):
         manager._spin_guidance_tasks = tasks = {}
@@ -364,7 +379,7 @@ def _schedule_spin_guidance_update(session_id: str) -> asyncio.Task:
     if previous and not previous.done():
         previous.cancel()
 
-    task = asyncio.create_task(_safe_update_spin_guidance(session_id))
+    task = asyncio.create_task(_safe_update_spin_guidance(session_id, snapshot))
     tasks[session_id] = task
 
     def discard_finished(completed: asyncio.Task) -> None:
@@ -584,13 +599,13 @@ async def process_user_message(websocket, session_id: str, content: str,
                 manager._knowledge_refs = {}
             manager._knowledge_refs.setdefault(session_id, []).extend(refs)
         if full_response:
-            session_manager.add_message(session_id, "ai", full_response)
+            reply_id = result.get("message_id") or str(uuid.uuid4())
+            session_manager.add_message(session_id, "ai", full_response, reply_id)
             try:
                 ai_audio_bytes = base64.b64decode(ai_audio_data) if ai_audio_data else None
             except (ValueError, TypeError):
                 ai_audio_bytes = None
-            save_message_to_db(session_id, "ai", full_response, ai_audio_bytes, "audio/mpeg")
-        if user_text and full_response:
+            save_message_to_db(session_id, "ai", full_response, ai_audio_bytes, "audio/mpeg", reply_id)
             _schedule_spin_guidance_update(session_id)
             _schedule_deal_progress(session_id)
         await _maybe_transition_phase(session_id)
@@ -603,11 +618,12 @@ async def process_user_message(websocket, session_id: str, content: str,
 
 async def _send_mock_response(session_id: str, content: str) -> None:
     """Send a fallback AI response when LLM is unavailable."""
-    session_manager.add_message(session_id, "ai", content)
-    save_message_to_db(session_id, "ai", content)
+    session_manager.add_message(session_id, "system", content)
+    save_message_to_db(session_id, "system", content)
     await safe_send_message(session_id, {
         "type": "ai_message",
-        "id": f"msg-{session_id}-ai-fallback",
+        "id": str(uuid.uuid4()),
+        "data": {"guidance_expected": False},
         "content": content,
         "audio_data": "",
         "timestamp": datetime.utcnow().isoformat()
@@ -764,9 +780,9 @@ async def _init_persona_and_first_message(websocket, session_id: str,
             traceback.print_exc()
             first_text_with_tags = first_text
 
-        session_manager.add_message(session_id, "ai", first_text_with_tags)
-        first_db_message_id = save_message_to_db(session_id, "ai", first_text_with_tags)
-        first_msg_id = f"msg-{session_id}-init"
+        first_msg_id = _opening_message_id(session_id)
+        session_manager.add_message(session_id, "ai", first_text_with_tags, first_msg_id)
+        save_message_to_db(session_id, "ai", first_text_with_tags, message_id=first_msg_id)
 
         await safe_send_message(session_id, {
             "type": "ai_message",
@@ -777,6 +793,7 @@ async def _init_persona_and_first_message(websocket, session_id: str,
             "timestamp": datetime.utcnow().isoformat()
         })
 
+        _schedule_spin_guidance_update(session_id)
         # Background TTS - send audio update later (use tagged text so TTS reads emotion)
         try:
             minimax = get_minimax_service()
@@ -794,7 +811,7 @@ async def _init_persona_and_first_message(websocket, session_id: str,
                 voice_modify=None,
             )
             save_message_to_db(session_id, "ai", first_text_with_tags,
-                               audio_bytes, "audio/mpeg", first_db_message_id)
+                               audio_bytes, "audio/mpeg", first_msg_id)
             await safe_send_message(session_id, {
                 "type": "ai_message_audio",
                 "id": first_msg_id,
@@ -807,14 +824,22 @@ async def _init_persona_and_first_message(websocket, session_id: str,
         print(f"[WS] Persona/first_message generation failed: {e}")
         import traceback
         traceback.print_exc()
-        # Send a fallback
+        first_msg_id = _opening_message_id(session_id)
+        content = "嗯...你稍等一下。"
+        session_manager.add_message(session_id, "ai", content, first_msg_id)
+        save_message_to_db(session_id, "ai", content, message_id=first_msg_id)
         await safe_send_message(session_id, {
             "type": "ai_message",
-            "id": f"msg-{session_id}-fallback",
-            "content": "嗯...你稍等一下。",
+            "id": first_msg_id,
+            "content": content,
             "audio_data": "",
             "timestamp": datetime.utcnow().isoformat()
         })
+        _schedule_spin_guidance_update(session_id)
+
+
+def _opening_message_id(session_id: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"practice/{session_id}/opening"))
 
 
 # =============================================================================
@@ -873,7 +898,7 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
                 customer_context = {**customer_context, 'preparation': {**prepared, 'customer_name': customer_name_from_columns(table.columns or [], row.cells or {})}}
         from app.services.preparation import restore_prepared_persona
         saved_persona = restore_prepared_persona(customer_context, role_config.get('__persona'))
-        history = [(row.role, row.content) for row in db.query(PracticeMessage)
+        history = [(row.role, row.content, row.id) for row in db.query(PracticeMessage)
                    .filter(PracticeMessage.session_id == session_id)
                    .order_by(PracticeMessage.created_at, PracticeMessage.id).all()]
     await manager.connect(websocket, session_id)
@@ -885,11 +910,15 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
         if saved_persona:
             session_manager.update_session_field(session_id, 'persona', saved_persona)
     if not session_manager.get_context(session_id):
-        for role, content in history:
-            session_manager.add_message(session_id, role, content)
+        for role, content, message_id in history:
+            session_manager.add_message(session_id, role, content, message_id)
     saved_guidance = getattr(manager, "_spin_guidance", {}).get(session_id)
-    if saved_guidance:
+    latest_reply = next((row for row in reversed(session_manager.get_context(session_id))
+                         if row["role"] in ("ai", "assistant")), {})
+    if saved_guidance and saved_guidance.get("reply_id") == latest_reply.get("id"):
         await manager.send_message(session_id, {"type": "spin_guidance", "data": saved_guidance})
+    elif latest_reply:
+        _schedule_spin_guidance_update(session_id)
     is_new_conversation = not session_manager.get_context(session_id)
     tasks = set()
     def spawn(coroutine):
@@ -897,9 +926,6 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
         tasks.add(task)
         task.add_done_callback(tasks.discard)
         return task
-
-    if not saved_guidance and session_manager.get_context(session_id):
-        _schedule_spin_guidance_update(session_id)
 
     # ------------------------------------------------------------------
     # Fire-and-forget persona + opening message (slow LLM)
@@ -937,7 +963,8 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
     if is_new_conversation:
         await safe_send_message(session_id, {
             "type": "ai_message",
-            "id": f"msg-{session_id}-init",
+            "id": _opening_message_id(session_id),
+            "data": {"guidance_expected": False},
             "content": placeholder_text,
             "audio_data": "",
             "timestamp": datetime.utcnow().isoformat()
@@ -962,7 +989,7 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
     stream_lock = asyncio.Lock()
     realtime_task: Optional[asyncio.Task] = None
     voice_active: bool = False
-    realtime_turn = {"text": "", "audio": b""}
+    realtime_turn = {"text": "", "audio": b"", "id": ""}
     # 优化：累积到 16KB audio 才 ffmpeg 转码一次（避免启动开销）
     # 16KB webm/opus ≈ 1-2s 音频（取决于编码），转码后 ≈ 48KB 24kHz PCM
     _FFMPEG_BATCH_BYTES = 4000  # 4KB ≈ 0.25-0.5s 音频（短句也能转码）
@@ -973,6 +1000,7 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
         from app.services.llm.minimax import get_minimax_service
         svc = get_minimax_service()
         realtime_audio_parts: List[bytes] = []
+        reply_id = str(uuid.uuid4())
         try:
             async def pcm_source():
                 while True:
@@ -1011,9 +1039,11 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
                         wav_file.writeframes(pcm_audio)
                     realtime_turn["audio"] = wav_buffer.getvalue()
                 realtime_turn["text"] = final_text
+                realtime_turn["id"] = reply_id
             try:
                 await safe_send_message(session_id, {
                     'type': 'ai_streaming_end',
+                    'id': reply_id,
                     'content': final_text,
                     'timestamp': time.time(),
                 })
@@ -1134,21 +1164,21 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
                 if realtime_task and not realtime_task.done():
                     try: await asyncio.wait_for(realtime_task, timeout=30)
                     except: pass
-                round_complete = bool(recorded_audio and realtime_turn["text"])
                 if recorded_audio:
                     transcript = await _transcribe_voice_turn(recorded_audio, stream_mime)
                     user_text = transcript or "语音消息（转写暂不可用）"
                     session_manager.add_message(session_id, "user", user_text)
                     save_message_to_db(session_id, "user", user_text, recorded_audio, stream_mime)
                 if realtime_turn["text"]:
-                    session_manager.add_message(session_id, "ai", realtime_turn["text"])
+                    session_manager.add_message(session_id, "ai", realtime_turn["text"], realtime_turn["id"])
                     save_message_to_db(
                         session_id, "ai", realtime_turn["text"],
                         realtime_turn["audio"] or None,
                         "audio/wav" if realtime_turn["audio"] else None,
+                        realtime_turn["id"],
                     )
-                if round_complete:
                     _schedule_spin_guidance_update(session_id)
+                    _schedule_deal_progress(session_id)
                 realtime_turn["text"] = ""
                 realtime_turn["audio"] = b""
                 if session_manager.should_insert_backchannel(session_id):

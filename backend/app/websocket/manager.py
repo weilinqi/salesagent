@@ -158,10 +158,11 @@ class PracticeSessionManager:
             "current_phase": "opening"
         }
 
-    def add_message(self, session_id: str, role: str, content: str):
+    def add_message(self, session_id: str, role: str, content: str, message_id: str = None):
         """Add a message to session context"""
         if session_id in self.sessions:
             self.sessions[session_id]["context"].append({
+                "id": message_id,
                 "role": role,
                 "content": content,
                 "timestamp": datetime.utcnow().isoformat()

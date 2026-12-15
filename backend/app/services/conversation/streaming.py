@@ -20,6 +20,7 @@ import json
 import re
 import sys
 import time
+import uuid
 import base64
 from typing import AsyncIterator, List, Optional, Dict, Any, Callable, Awaitable
 
@@ -517,7 +518,7 @@ async def stream_pipeline(
     print(f"[STREAM][T={t_ctx:>5}ms] ← context assembly done in {t_ctx}ms, msgs={len(messages)}, refs={len(knowledge_refs)}, emotion={emotion}")
 
     # 2. 发 ai_streaming_start
-    msg_id = f"msg-{session_id}-ai-{int(time.time()*1000)}"
+    msg_id = str(uuid.uuid4())
     await websocket_send({
         "type": "ai_streaming_start",
         "id": msg_id,
@@ -614,6 +615,7 @@ async def stream_pipeline(
             "type": "ai_streaming_end",
             "id": msg_id,
             "content": error_message,
+            "data": {"guidance_expected": False},
             "audio_data": "",
             "timestamp": time.time(),
         })
@@ -653,6 +655,7 @@ async def stream_pipeline(
 
     return {
         "full_response": clean,
+        "message_id": msg_id,
         "audio_data": full_audio_b64,
         "sentences": sentences_emitted,
         "audio_chunks": audio_chunks_emitted,

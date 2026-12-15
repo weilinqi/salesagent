@@ -48,6 +48,8 @@ interface PhaseSummaryData {
 }
 
 interface SpinGuidanceData {
+  reply_id?: string
+  reply_content?: string
   phase: string
   focus: string
   parent_facts: string[]
@@ -97,6 +99,23 @@ const INITIAL_PRICE_OBJECTION_GUIDANCE: SpinGuidanceData = {
   not_found: false,
   searched: false,
   isInitial: true,
+}
+
+function pendingReplyGuidance(replyId: string, replyContent: string): SpinGuidanceData {
+  return {
+    reply_id: replyId,
+    reply_content: replyContent,
+    phase: 'Situation',
+    focus: '结合客户本轮回应整理下一步',
+    parent_facts: [],
+    unknowns: [],
+    next_step: '正在根据客户刚才的回应生成建议',
+    reminder: '',
+    script: '',
+    references: [],
+    not_found: false,
+    isInitial: false,
+  }
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -284,6 +303,7 @@ const PracticeChatPage = () => {
 
   // Track current AI message ID for audio chunk accumulation
   const currentAIMessageIdRef = useRef<string | null>(null)
+  const latestReplyIdRef = useRef<string | null>(null)
 
   // Audio streaming for TTS playback
   const audioStream = useAudioStream()
@@ -333,10 +353,12 @@ const PracticeChatPage = () => {
     setDealProgress(null)
     setTopics([])
     currentAIMessageIdRef.current = null
+    latestReplyIdRef.current = null
     void loadSessionHistory(targetSessionId, controller.signal).then(({ session, messages }) => {
       if (controller.signal.aborted) return
       resumeSession(session)
       setMessages_(messages)
+      latestReplyIdRef.current = [...messages].reverse().find(message => message.type === 'ai')?.id || null
       setLoadedSessionId(session.id)
       void api.getDealState(session.id).then((progress) => {
         if (!controller.signal.aborted) setDealProgress(current => current || progress)
@@ -358,6 +380,8 @@ const PracticeChatPage = () => {
 
   const handleMessage = useCallback((wsMessage: StreamMessage) => {
     if (wsMessage.type === 'spin_guidance_status') {
+      const statusReplyId = wsMessage.data?.reply_id as string | undefined
+      if (statusReplyId && statusReplyId !== latestReplyIdRef.current) return
       const status = wsMessage.data?.status
       if (status === 'updating' || status === 'updated' || status === 'error') {
         setSpinGuidanceStatus(status)
@@ -377,7 +401,12 @@ const PracticeChatPage = () => {
       return
     }
     if (wsMessage.type === 'spin_guidance' && wsMessage.data) {
-      setSpinGuidance(wsMessage.data as unknown as SpinGuidanceData)
+      const received = wsMessage.data as unknown as SpinGuidanceData
+      if (received.reply_id && received.reply_id !== latestReplyIdRef.current) return
+      setSpinGuidance({
+        ...received,
+        reply_id: received.reply_id || latestReplyIdRef.current || undefined,
+      })
       setSpinGuidanceError(null)
       return
     }
@@ -447,6 +476,11 @@ const PracticeChatPage = () => {
       const contentPrefix = wsMessage.content || wsMessage.data?.content_prefix as string || ''
       const newMsgId = wsMessage.id || `msg-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
       currentAIMessageIdRef.current = newMsgId
+      latestReplyIdRef.current = newMsgId
+      setSpinGuidance(pendingReplyGuidance(newMsgId, contentPrefix))
+      setSpinGuidanceStatus('updating')
+      setSpinGuidanceError(null)
+      setSpinGuidanceDurationMs(null)
       const newMessage: MessageItem = {
         id: newMsgId,
         type: 'ai',
@@ -470,6 +504,16 @@ const PracticeChatPage = () => {
       if (content) {
         const newMsgId = wsMessage.id || (wsMessage.type === 'ai_streaming_end' ? currentAIMessageIdRef.current : null) || `msg-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
         currentAIMessageIdRef.current = newMsgId
+        latestReplyIdRef.current = newMsgId
+        if (wsMessage.data?.guidance_expected !== false) {
+          setSpinGuidance(pendingReplyGuidance(newMsgId, content))
+          setSpinGuidanceStatus('updating')
+          setSpinGuidanceError(null)
+          setSpinGuidanceDurationMs(null)
+        } else {
+          setSpinGuidance(null)
+          setSpinGuidanceStatus(null)
+        }
         // Pull knowledge_refs from the message (RAG context) so the chat UI
         // can show "参考资料 (N)" footer under the AI bubble.
         const knowledgeRefs = Array.isArray(wsMessage.knowledge_refs) ? wsMessage.knowledge_refs : []
@@ -523,6 +567,11 @@ const PracticeChatPage = () => {
       if (contentPrefix) {
         const targetId = wsMessage.id || currentAIMessageIdRef.current || `msg-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
         currentAIMessageIdRef.current = targetId
+        latestReplyIdRef.current = targetId
+        setSpinGuidance(previous => previous?.reply_id === targetId
+          ? { ...previous, reply_content: contentPrefix }
+          : pendingReplyGuidance(targetId, contentPrefix))
+        setSpinGuidanceStatus('updating')
         setMessages_(prev => {
           if (prev.some(m => m.id === targetId)) {
             return prev.map(m => m.id === targetId ? { ...m, content: contentPrefix } : m)
@@ -832,6 +881,7 @@ const PracticeChatPage = () => {
         <PracticeSidebar
           key={currentSession?.id}
           deal={dealProgress}
+          preparation={currentSession?.customer_context?.preparation}
           guidance={spinGuidance || (currentSession?.training_mode === 'price_objection' ? INITIAL_PRICE_OBJECTION_GUIDANCE : INITIAL_SPIN_GUIDANCE)}
           materials={(
             <PracticeMaterialsPanel
