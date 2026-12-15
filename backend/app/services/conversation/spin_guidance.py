@@ -54,6 +54,21 @@ def _json_object(text: str) -> dict[str, Any]:
     return json.loads(match.group())
 
 
+def _customer_facing_script(value: Any, training_mode: str = "full") -> str:
+    """Keep internal knowledge-search status out of the words shown to a customer."""
+    script = str(value or "").strip()
+    internal_terms = re.compile(
+        r"知识库|资料(?:里|中|内)?(?:没|未|没有|暂未)(?:有|找到|查到|显示)?|"
+        r"检索(?:结果|资料)?|搜索(?:结果|资料)?|未找到相关资料|查无资料",
+        flags=re.IGNORECASE,
+    )
+    if script and not internal_terms.search(script):
+        return script[:160]
+    if training_mode == "price_objection":
+        return "您关心的收费和试听安排我先逐项确认清楚，整理好后一次性发给您，咱们再看怎么安排更合适，您看可以吗？"
+    return "您刚才提到的几项我先逐一确认清楚，整理好后尽快发给您，咱们再一起看下一步怎么安排，您看可以吗？"
+
+
 def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
     references = state.get("references") or []
     previous = state.get("previous_guidance") or {}
@@ -85,9 +100,11 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
             "对方明确更正年级、学校或学习情况时，采用最新回答。有歧义时提醒顾问澄清。"
             "将本轮对方新提供的信息加入已知事实，并从待了解中移除已回答项。即使本轮没有新事实，也要结合销售员刚才的提问或回应，调整焦点、下一步和提醒，不能原样重复上一轮。"
             "请为对方表达的真实顾虑给一个短、具体、可立即照做的提醒；没有明显问题就给正向下一步。"
+            "script是销售顾问可以直接对客户说的话，必须自然、口语化并推动下一步。知识库检索状态只供顾问内部判断，绝不能在script中提到知识库、资料、检索、搜索、系统查不到或未找到相关内容。"
+            "需要核实价格、校区、课程或政策但当前没有可靠依据时，对客户表达为先帮对方确认具体事项、确认后告知，并用自然问题推进沟通；不要暴露内部资料缺失，也不要编造确认渠道、时间或承诺。"
             "如果对话明确涉及具体学校、课程、价格、校区、退费/请假规则，或需要引用话术依据，"
             "先调用 search_knowledge 检索；普通寒暄和一般沟通不检索。若与上次资料主题相同，沿用已有资料，不要重复检索；只有主题发生变化或此前资料明显不适用时才再次检索。拿到工具结果后再输出。"
-            "只能引用检索结果；无结果时明确写‘知识库未找到相关资料’，禁止补造。"
+            "涉及事实时只能引用检索结果；无结果时在references/not_found等内部字段体现并禁止补造，绝不能把检索状态写进面向客户的script。"
             "开练前检索概括用于理解场景，不能作为客户已确认的事实或机构承诺；涉及课程、价格和政策的信息需要引用时，必须先检索知识库核实。"
             + price_mode_rules +
             "最终只输出JSON：{phase, focus, parent_facts:[...], unknowns:[...], next_step, reminder, script, references:[{source,text}], not_found}。"
@@ -180,7 +197,10 @@ def _normalize(result: dict[str, Any], training_mode: str = "full") -> dict[str,
         "unknowns": [str(item)[:100] for item in unknowns[:6]],
         "next_step": str(draft.get("next_step") or ("先确认客户说贵是比较预算、竞品还是价值不清楚" if price_mode else "用开放问题了解对方最关心的目标"))[:120],
         "reminder": str(draft.get("reminder") or ("不要直接降价或虚构优惠，先问清和什么相比、怎么收费" if price_mode else "先回应对方的顾虑，再追问具体影响"))[:120],
-        "script": str(draft.get("script") or ("您说价格偏高，主要是和预算比，还是和其他方案比？" if price_mode else "这学期最希望在哪方面看到进步？"))[:160],
+        "script": _customer_facing_script(
+            draft.get("script") or ("您说价格偏高，主要是和预算比，还是和其他方案比？" if price_mode else "这学期最希望在哪方面看到进步？"),
+            training_mode,
+        ),
         "references": clean_refs,
         "not_found": bool(result.get("search_attempted")) and not clean_refs,
         "searched": bool(result.get("search_attempted")),
