@@ -1,15 +1,80 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.services.school_context import school_search_name, school_official_url, school_result_matches, resolve_school_name, extract_school
 from app.services.customer_tables import _cell_issue, refresh_existing_table_schema
-from app.services.preparation import PreparationProfile, collect_information, build_prepared_persona
-from app.services.sales_material import research, search_key
+from app.services.preparation import BackgroundRequest, PreparationProfile, collect_information, build_prepared_persona
+from app.services.sales_material import MaterialBackground, research, search_key
+from app.api.v1.practice import _prepare_background_result, start_background_job, get_background_job
 from app.api.v1.follow_ups import _fallback, OrganizeRequest, organize_follow_up
 
 
 class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_grade_seven_keeps_school_and_general_sources_when_research_fails(self):
+        body = BackgroundRequest(public_only=True, organization='华二紫竹', school='华二紫竹', grade='7')
+        with patch('app.services.sales_material.research', new=AsyncMock(side_effect=RuntimeError('offline'))):
+            result = await _prepare_background_result(body)
+        MaterialBackground.model_validate(result)
+        self.assertEqual(result['organization'], '上海民办圣华紫竹双语学校')
+        self.assertTrue(any(source['url'] == 'https://www.shzzbs.com/' for source in result['sources']))
+        self.assertTrue(any('moe.gov.cn' in source['url'] for source in result['sources']))
+        self.assertTrue(result['search_key'].startswith('public:'))
+
+    async def test_background_job_reports_actual_completion(self):
+        release = asyncio.Event()
+        async def perform(_body, progress):
+            progress(45, '已完成校名核验')
+            await release.wait()
+            return {'organization': '上海民办圣华紫竹双语学校'}
+
+        with patch('app.api.v1.practice._prepare_background_result', side_effect=perform):
+            started = await start_background_job(BackgroundRequest(school='华二紫竹', grade='9年级'))
+            from uuid import UUID
+            for _ in range(10):
+                await asyncio.sleep(0)
+                if (await get_background_job(UUID(started['job_id'])))['progress'] == 45:
+                    break
+            job = await get_background_job(UUID(started['job_id']))
+            self.assertEqual(job['progress'], 45)
+            release.set()
+            for _ in range(10):
+                await asyncio.sleep(0)
+                if (await get_background_job(UUID(started['job_id'])))['status'] == 'completed':
+                    break
+            finished = await get_background_job(UUID(started['job_id']))
+        self.assertEqual(finished['status'], 'completed')
+        self.assertEqual(finished['progress'], 100)
+        self.assertEqual(finished['result']['organization'], '上海民办圣华紫竹双语学校')
+
+    async def test_huaer_zizhu_uses_junior_high_context_and_official_rename(self):
+        current = '上海民办圣华紫竹双语学校'
+        high = '华东师范大学第二附属中学紫竹校区'
+        search = AsyncMock(return_value=[])
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [high]})) as model:
+            resolved = await resolve_school_name('华二紫竹', search, '初三孩子，9年级数学，计划高中衔接课程')
+        self.assertEqual(resolved, current)
+        model.assert_not_awaited()
+        search.assert_not_awaited()
+        self.assertEqual(school_search_name('上海民办华二紫竹双语学校'), current)
+        self.assertFalse(school_result_matches(current, high + '高中学校简介'))
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [current]})):
+            self.assertEqual(await resolve_school_name('华二紫竹', search), '')
+
+    async def test_supplemental_grade_context_reaches_school_resolution(self):
+        current = '上海民办圣华紫竹双语学校'
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': ['华东师范大学第二附属中学紫竹校区']})), \
+             patch('app.services.sales_material.search_via_mcp', new=AsyncMock(return_value=[])), \
+             patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
+            result = await research('华二紫竹', '高中数学衔接课程', '数学', '', admissions=True,
+                                    school_context='孩子初三，正在读9年级')
+        self.assertEqual(result['organization'], current)
+        self.assertTrue(any(source['url'] == 'https://www.shzzbs.com/' for source in result['sources']))
+
     def test_known_aliases_resolve_exactly_and_do_not_merge_branches(self):
         for short, full in [('松二', '上海市松江二中'), ('上宝外', '上海大学附属宝山外国语学校'), ('上中', '上海市上海中学'), ('建平', '上海市建平中学'),
                             ('华二松江', '华东师范大学第二附属中学松江分校'), ('复旦附中', '复旦大学附属中学'),
@@ -98,6 +163,24 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(search.await_args_list[0].args[0].split('"')[1], first)
         self.assertFalse(any('"淞宜"' in call.args[0] for call in search.await_args_list))
 
+    async def test_model_candidates_search_concurrently_but_keep_priority(self):
+        first = '上海市示甲实验学校'
+        second = '上海市示甲外国语学校'
+        second_started = asyncio.Event()
+
+        async def search(query, _count):
+            if first in query:
+                await second_started.wait()
+            if second in query:
+                second_started.set()
+            return []
+
+        with patch('app.services.research_digest.ask_json',
+                   new=AsyncMock(return_value={'candidates': [first, second]})):
+            result = await asyncio.wait_for(resolve_school_name('示甲', search), timeout=1)
+        self.assertEqual(result, '')
+        self.assertTrue(second_started.is_set())
+
     async def test_school_directory_rejects_wrong_grade_and_supports_school_stage(self):
         for hint, grade, expected in [
             ('杨泰', '8年级', '上海市宝山区杨泰实验中学'),
@@ -168,13 +251,34 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
         with patch('app.services.research_digest.ask_json',
                    new=AsyncMock(return_value={'candidates': ['上海市宝山区实验小学']})):
             self.assertEqual(await resolve_school_name('示宝外', search), '')
-        self.assertTrue(search.await_args.args[0].startswith('\"上海市宝山区实验小学\"'))
+        self.assertTrue(any(call.args[0].startswith('\"上海市宝山区实验小学\"')
+                            for call in search.await_args_list))
 
-    async def test_model_failure_never_searches_raw_abbreviation(self):
-        search = AsyncMock()
+    async def test_model_failure_searches_raw_hint_in_public_sources(self):
+        formal = '上海市示宝外国语学校'
+        row = {'title': formal + ' - 学校简介', 'snippet': formal + '由教育局登记，是一所学校。',
+               'url': 'https://edu.example.gov.cn/schools/1'}
+        async def search(query, _count):
+            return [row] if 'site:gov.cn' in query else []
         with patch('app.services.research_digest.ask_json', new=AsyncMock(side_effect=TimeoutError())):
-            self.assertEqual(await resolve_school_name('示宝外', search), '')
-        search.assert_not_awaited()
+            self.assertEqual(await resolve_school_name('示宝外', search), formal)
+
+    async def test_baidu_or_social_name_lead_is_not_treated_as_verified_school(self):
+        formal = '上海市示宝外国语学校'
+        row = {'title': formal + ' - 学校简介', 'snippet': formal + '是一所学校。',
+               'url': 'https://baike.baidu.com/item/example'}
+        with patch('app.services.research_digest.ask_json', new=AsyncMock(return_value={'candidates': []})):
+            self.assertEqual(await resolve_school_name('示宝外', AsyncMock(return_value=[row])), '')
+
+    async def test_unverified_school_still_returns_cited_search_leads(self):
+        row = {'title': '教育局学校信息公开', 'snippet': '示宝外学校招生信息，正式校名待核实。',
+               'url': 'https://edu.example.gov.cn/list'}
+        with patch('app.services.research_digest.ask_json', new=AsyncMock(return_value={'candidates': []})), \
+             patch('app.services.sales_material.search_via_mcp', new=AsyncMock(return_value=[row])), \
+             patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
+            result = await research('示宝外', '数学课', '数学', '9年级', admissions=True)
+        self.assertTrue(any(source['topic'] == '待核实学校线索' for source in result['sources']))
+        self.assertTrue(any(insight['title'] == '待核实学校线索' for insight in result['insights']))
 
     def test_customer_school_is_extracted_from_labels_and_natural_child_phrases(self):
         self.assertEqual(extract_school('客户姓名：王女士；学校：上中；接待人：小陈'), '上中')
@@ -201,7 +305,7 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
             result = await collect_information(PreparationProfile(), '学校：松二；产品：数学课；对象：家长；目标：试听', 'follow_up')
         self.assertEqual(result['profile']['school'], '松二')
 
-    async def test_unresolved_nickname_is_not_sent_to_search(self):
+    async def test_unresolved_nickname_is_only_used_for_labelled_discovery(self):
         search = AsyncMock(return_value=[])
         with patch('app.services.sales_material.resolve_school_name', new=AsyncMock(return_value='')), \
              patch('app.services.sales_material.search_via_mcp', new=search), \
@@ -209,7 +313,10 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
             result = await research('', '数学课', '数学', '四年级', 'full',
                                     school='示宝外', admissions=True)
         queries = '\n'.join(call.args[0] for call in search.await_args_list)
-        self.assertNotIn('示宝外', queries)
+        self.assertEqual(sum('示宝外' in call.args[0] for call in search.await_args_list), 3)
+        self.assertIn('"示宝外" 学校 教育局 学校名录', queries)
+        self.assertIn('site:mp.weixin.qq.com', queries)
+        self.assertIn('site:baike.baidu.com', queries)
         self.assertTrue(any('学校简称未能核实' in gap for gap in result['gaps']))
 
     async def test_research_prioritizes_school_namesakes_and_does_not_search_the_parent_name(self):

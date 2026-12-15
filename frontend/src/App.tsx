@@ -51,6 +51,7 @@ function App() {
             <Route path="/spin/preparation" element={<Navigate to="/practice" replace />} />
             <Route path="/practice" element={<PracticePage />} />
             <Route path="/customers" element={<CustomerManagementPage />} />
+            <Route path="/customers/select/:trainingMode" element={<CustomerManagementPage selectionMode />} />
             <Route path="/follow-ups" element={<FollowUpPage />} />
             <Route path="/practice/chat" element={<PracticeChatPage />} />
             <Route path="/practice/review" element={<ReportPage />} />

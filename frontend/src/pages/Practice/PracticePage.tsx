@@ -12,7 +12,7 @@ import { usePracticeStore } from '../../stores/practiceStore'
 import { useAuth } from '../../contexts/AuthContext'
 import { RoleConfig, PracticeSessionContext, PreparedTopic } from '../../api/practice'
 import customerTableApi from '../../api/customerTables'
-import CustomerPicker, { type CustomerRowRef } from '../../components/business/practice/CustomerPicker'
+import type { CustomerRowRef } from '../../components/business/practice/CustomerPicker'
 
 import VoiceSelector, { VOICE_OPTIONS } from '../../components/business/practice/VoiceSelector'
 import { defaultVoiceForProfile } from '../../components/business/practice/defaultVoice'
@@ -86,7 +86,7 @@ function saveProfileHistory(userId: string | undefined, profile: PreparationProf
 const PracticePage = () => {
   const navigate = useNavigate()
   const location = useLocation()
-  const routeState = location.state as (PracticeSessionContext & { showModuleSelection?: boolean }) | null
+  const routeState = location.state as (PracticeSessionContext & { showModuleSelection?: boolean; selectionReturn?: { trainingMode: 'full' | 'rejection' | 'price_objection'; draft?: Partial<PreparationProfile> } }) | null
   const showModuleSelection = routeState?.showModuleSelection === true
   const previous = showModuleSelection ? null : routeState
   const autoSelectedEntry = useRef<string | null>(null)
@@ -97,13 +97,12 @@ const PracticePage = () => {
     target: previous?.customerContext?.preparation?.target || previous?.investigationResult?.title || '',
     organization: previous?.investigationResult?.company || previous?.customerContext?.preparation?.organization || '',
     needs: previous?.customerContext?.pain_points?.join('；') || previous?.customerContext?.preparation?.needs || '',
+    ...(previous?.selectionReturn?.draft || {}),
   }
   const followUpRow = previous?.userContext?.follow_up_source as CustomerRowRef | undefined
   const entryRow = followUpRow || (previous?.userContext?.customer_table_source as CustomerRowRef | undefined)
   const initialRow = previous?.customerContext?.preparation ? entryRow : undefined
   const [customerRow, setCustomerRow] = useState<CustomerRowRef | undefined>(initialRow)
-  // 头部「从客户表格选择」弹窗开关
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [draftOrigin, setDraftOrigin] = useState<'table' | 'manual' | 'history'>(initialRow ? 'table' : 'manual')
   const draftBeforeTable = useRef<{ profile: Partial<PreparationProfile>; origin: 'manual' | 'history' } | null>(null)
 
@@ -122,7 +121,7 @@ const PracticePage = () => {
     resetSession
   } = usePracticeStore()
 
-  const [trainingMode, setTrainingMode] = useState<'full' | 'rejection' | 'price_objection' | 'follow_up'>(isFollowUp ? 'follow_up' : 'full')
+  const [trainingMode, setTrainingMode] = useState<'full' | 'rejection' | 'price_objection' | 'follow_up'>(isFollowUp ? 'follow_up' : previous?.selectionReturn?.trainingMode || 'full')
   const [draft, setDraft] = useState<Partial<PreparationProfile>>(initialProfile)
   const [profileHistory, setProfileHistory] = useState<PracticeProfileHistoryEntry[]>([])
   const restoredHistory = useRef<PreparationProfile | null>(null)
@@ -200,11 +199,11 @@ const PracticePage = () => {
   }, [customerRow, draft, followUpBackground, trainingMode])
   useEffect(() => () => { if (followUpArchiveUrl) URL.revokeObjectURL(followUpArchiveUrl) }, [followUpArchiveUrl])
   useEffect(() => {
-    if (!showModuleSelection && isFollowUp && currentStep === 'select' && scenarios.length > 0 && autoSelectedEntry.current !== location.key) {
+    if (!showModuleSelection && (isFollowUp || previous?.selectionReturn) && currentStep === 'select' && scenarios.length > 0 && autoSelectedEntry.current !== location.key) {
       autoSelectedEntry.current = location.key
-      chooseModule('follow_up')
+      chooseModule(isFollowUp ? 'follow_up' : previous!.selectionReturn!.trainingMode)
     }
-  }, [isFollowUp, currentStep, scenarios.length, location.key, showModuleSelection])
+  }, [isFollowUp, currentStep, scenarios.length, location.key, showModuleSelection, previous?.selectionReturn])
 
   function changeDraft(profile: Partial<PreparationProfile>, origin: typeof draftOrigin, row?: CustomerRowRef) {
     if (origin === 'table' && draftOrigin !== 'table') draftBeforeTable.current = { profile: draft, origin: draftOrigin }
@@ -232,7 +231,12 @@ const PracticePage = () => {
     setStartError(null)
     try {
       const data = await customerTableApi.getPracticeProfile(row.tableId, row.rowId, controller.signal)
-      if (!controller.signal.aborted) changeDraft(data.profile, 'table', { ...row, tableName: data.table_name })
+      if (!controller.signal.aborted) {
+        const profile = previous?.selectionReturn?.draft
+          ? { ...previous.selectionReturn.draft, ...Object.fromEntries(Object.entries(data.profile).filter(([, value]) => value.trim())) }
+          : data.profile
+        changeDraft(profile, 'table', { ...row, tableName: data.table_name })
+      }
     } catch {
       if (!controller.signal.aborted) {
         setStartError('客户表格读取失败，请重新选择记录。')
@@ -408,15 +412,15 @@ const PracticePage = () => {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {trainingMode === 'follow_up' && (
-                    <button
-                      type="button"
-                      onClick={() => navigate('/customers')}
-                      className="practice-press-spring rounded-lg border border-[#2E6BF0] bg-[#2E6BF0] px-4 py-2 text-sm font-medium text-white hover:bg-[#245BD2] disabled:opacity-50"
-                    >
-                      客户列表
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => trainingMode === 'follow_up'
+                      ? navigate('/customers')
+                      : navigate(`/customers/select/${trainingMode}`, { state: { selectionDraft: draft } })}
+                    className="practice-press-spring rounded-lg border border-[#2E6BF0] bg-[#2E6BF0] px-4 py-2 text-sm font-medium text-white hover:bg-[#245BD2] disabled:opacity-50"
+                  >
+                    客户列表
+                  </button>
                   {trainingMode === 'follow_up' && customerRow && !loadingRow && (
                     <button
                       type="button"
@@ -428,15 +432,6 @@ const PracticePage = () => {
                       {isOpeningFollowUpArchive ? '正在生成 PDF…' : '回访纪要 PDF'}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    disabled={isStarting || loadingRow}
-                    onClick={() => setPickerOpen(true)}
-                    title="从客户管理导入的表格中选择一行，自动填入家长、学生和报名信息"
-                    className="practice-press-spring rounded-lg border border-[#C7D9F5] bg-[#EAF2FF] px-4 py-2 text-sm font-medium text-[#23456B] hover:bg-[#DCEAFF] disabled:opacity-50"
-                  >
-                    {loadingRow ? '正在读取客户…' : '从客户表格选择'}
-                  </button>
                   <button
                     type="button"
                     onClick={() => setShowVoiceSelector(true)}
@@ -461,15 +456,6 @@ const PracticePage = () => {
                   </button>
                 </div>
               </div>
-
-              <CustomerPicker
-                open={pickerOpen}
-                onClose={() => setPickerOpen(false)}
-                onPick={(row) => {
-                  setPickerOpen(false)
-                  void loadRow(row)
-                }}
-              />
 
               {showProfileHistory && (
                 <div id="practice-profile-history" className="mt-4 rounded-lg border border-blue-100 bg-blue-50/50 p-4" aria-label="历史填写记录">
@@ -519,9 +505,6 @@ const PracticePage = () => {
                 onBackgroundChange={setFollowUpBackground}
                 onScriptsChange={(key, scripts) => { archiveScripts.current = { key, scripts } }}
                 initialProfile={draft}
-                sourceLabel={draftOrigin === 'table'
-                  ? `客户表格 · 内部${customerRow?.tableName ? ` · ${customerRow.tableName}` : ''}`
-                  : draftOrigin === 'history' ? '历史填写 · 内部' : '手填 · 内部'}
                 onStart={startPractice}
                 starting={isStarting}
               />}

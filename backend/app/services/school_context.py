@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 # The initial aliases are supplied by users; canonical names are cross-checked
 # against school/education-authority pages. Expand exact names, never prefixes.
 SCHOOLS = (
+    ("上海民办圣华紫竹双语学校", ("上海民办华二紫竹双语学校", "华二紫竹双语学校", "圣华紫竹双语学校"),
+     "https://www.shzzbs.com/"),
     ("上海市松江二中", ("松二", "松江二中", "松江第二中学"), "https://www.sjez.com/"),
     ("上海大学附属宝山外国语学校", ("上宝外", "上大宝外", "宝外"),
      "https://school.bsedu.org.cn/Sdbw/"),
@@ -52,13 +54,19 @@ def school_registry_entry(value):
 
 def _stage(context):
     context = normalized_school(context)
-    match = re.search(r'(?<!\d)(1[0-2]|[1-9])(?!\d)', context)
-    if re.search(r'高[一二三123]|高中', context) or match and int(match.group()) >= 10:
-        return 'high'
-    if re.search(r'初[一二三123]|初中', context) or match and int(match.group()) >= 7:
-        return 'middle'
-    if re.search(r'小学|[一二三四五六]年级', context) or match:
+    # The first explicit student-stage mention wins. Callers put the grade and
+    # student notes before course names, which may describe a future stage.
+    mention = re.search(r'高[一二三123]|高中|(?:10|11|12|十|十一|十二)年级|'
+                        r'初[一二三123]|初中|[789七八九]年级|小学|[1-6一二三四五六]年级', context)
+    if mention:
+        value = mention.group()
+        if re.fullmatch(r'高[一二三123]|高中|(?:10|11|12|十|十一|十二)年级', value):
+            return 'high'
+        if re.fullmatch(r'初[一二三123]|初中|[789七八九]年级', value):
+            return 'middle'
         return 'primary'
+    if re.fullmatch(r'1[0-2]|[1-9]', context):
+        return 'high' if int(context) >= 10 else 'middle' if int(context) >= 7 else 'primary'
     return ''
 
 
@@ -66,6 +74,8 @@ def _stage_fits(candidate, context):
     stage = _stage(context)
     if not stage:
         return True
+    if candidate == '上海民办圣华紫竹双语学校':
+        return stage in ('primary', 'middle')
     entry = school_registry_entry(candidate)
     if entry:
         kind = entry['kind']
@@ -82,6 +92,8 @@ def _stage_fits(candidate, context):
 
 
 def _hint_related(hint, candidate):
+    if hint == '华二紫竹' and candidate == '上海民办圣华紫竹双语学校':
+        return True
     if candidate == school_search_name(hint):
         return True
     simplified = re.sub(r'^(上海市?|上海民办|华东师范大学|上海大学|上海师范大学|上海外国语大学)', '', candidate)
@@ -180,12 +192,27 @@ def school_result_matches(name, corpus):
     return False
 
 
+def _source_school_names(title):
+    """Take school names from a source title, never from a model guess alone."""
+    names = []
+    for part in re.split(r'[|｜—\-]', str(title or '')):
+        part = normalized_school(part)
+        part = re.sub(r'^(?:首页|学校概况|学校简介|关于我们)[:：]?', '', part)
+        for match in re.finditer(r'[\u4e00-\u9fff]{2,40}?(?:学校|中学|小学|高中)', part):
+            names.append(match.group())
+    return list(dict.fromkeys(names))
+
+
 async def resolve_school_name(value, search, context=''):
     """Ask MiniMax for ranked names, search the first guess, then verify fallbacks."""
     import asyncio
     name = normalized_school(value)
     if not 2 <= len(name) <= 50:
         return ''
+    if name == '华二紫竹' and _stage(context) in ('primary', 'middle'):
+        # The school publishes its former name and nine-year structure. A
+        # grade 7–9 context identifies this school without a slow model call.
+        return '上海民办圣华紫竹双语学校'
     if school_registry_entry(name) or any(name == full for full, _, _ in SCHOOLS):
         return name
     if re.search(r'(?:市|区|县).*(?:中学|小学|学校|高中)$', name):
@@ -197,6 +224,8 @@ async def resolve_school_name(value, search, context=''):
             '你是中国教培行业的学校名称识别助手。先根据简称、年级和地区猜测最可能的正式学校全称，'
             '按概率从高到低返回最多3个候选。输入可能含错字、旧名、班级或地点；要识别学校本体。'
             '优先选给定教育局学校名录里的现存学校，年级须与办学学段一致。'
+            '结合完整语境判断学段：初三或9年级通常是初中，高一或10年级是高中。'
+            '“华二紫竹”有初中双语学校与高中校区两个可能；初中语境对应原上海民办华二紫竹双语学校，现名上海民办圣华紫竹双语学校。'
             '同名分校不确定时选本校。无法判断是否是学校时返回空列表。'
             '只返回 {"candidates":["全称1","全称2"]}；候选是假设，后续会搜索核验。',
             {'school_hint': name, 'context': str(context)[:200],
@@ -208,49 +237,99 @@ async def resolve_school_name(value, search, context=''):
         guesses = []
     candidates = [normalized_school(x) for x in guesses[:3] if isinstance(x, str)]
     verified = school_search_name(name)
+    if name == '华二紫竹' and _stage(context) in ('primary', 'middle'):
+        # The school's own site documents this former name. Do not expand the
+        # ambiguous nickname without a matching school stage.
+        verified = '上海民办圣华紫竹双语学校'
     if verified != name:
         candidates.append(verified)
     candidates.extend(_directory_candidates(name, context))
-    candidates = list(dict.fromkeys(candidates))
-    for candidate in candidates:
-        if not 4 <= len(candidate) <= 70 or candidate == name:
-            continue
-        if not re.search(r'中学|小学|学校|高中|大学|[一二三四五六七八九十]中$|中心校$', candidate):
-            continue
-        fits = _stage_fits(candidate, context) and _hint_related(name, candidate)
+    candidates = [candidate for candidate in dict.fromkeys(candidates)
+                  if 4 <= len(candidate) <= 70 and candidate != name and
+                  re.search(r'中学|小学|学校|高中|大学|[一二三四五六七八九十]中$|中心校$', candidate)]
+    search_slots = asyncio.Semaphore(3)
+
+    async def search_candidate(candidate):
         try:
-            rows = await asyncio.wait_for(
-                search(f'"{candidate}" 学校 官网 教育局 公众号', 8), timeout=12)
+            async with search_slots:
+                return await asyncio.wait_for(
+                    search(f'"{candidate}" 学校 官网 教育局 公众号', 8), timeout=12)
         except Exception:
-            rows = []
-        # Search the model's first guess, then reject it when a documented
-        # old-name relationship identifies a different current school.
-        if not fits or verified != name and candidate != verified:
-            continue
+            return []
+
+    # Search candidates together while retaining the model's priority order
+    # for deciding which verified school name to accept.
+    searches = {candidate: asyncio.create_task(search_candidate(candidate)) for candidate in candidates}
+    try:
+        for candidate in candidates:
+            if name == '华二紫竹' and not _stage(context):
+                continue
+            fits = _stage_fits(candidate, context) and _hint_related(name, candidate)
+            rows = await searches[candidate]
+            # Search the model's first guess, then reject it when a documented
+            # old-name relationship identifies a different current school.
+            if not fits or verified != name and candidate != verified:
+                continue
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict):
+                    continue
+                official = (urlsplit(school_official_url(candidate)).hostname or '').lower()
+                host = (urlsplit(str(row.get('url') or row.get('link') or '')).hostname or '').lower()
+                if not _authority(row) and not (official and host == official):
+                    continue
+                title = str(row.get('title') or '')
+                corpus = normalized_school(title + '。' + str(row.get('snippet') or ''))
+                if candidate in corpus and school_result_matches(candidate, corpus):
+                    return candidate
+                # Search may reveal the school's official spelling or newer name.
+                for part in re.split(r'[|｜—-]', title):
+                    formal = normalized_school(part)
+                    if (4 <= len(formal) <= 70 and formal.endswith(('学校', '中学', '小学', '高中'))
+                            and _hint_related(name, formal) and _stage_fits(formal, context)
+                            and school_result_matches(formal, corpus)):
+                        return formal
+            # The dated education authority directory itself is usable evidence
+            # when the search provider returns nothing or omits that exact school.
+            if candidate == verified and verified != name:
+                return candidate
+            if school_registry_entry(candidate):
+                return candidate
+    finally:
+        for task in searches.values():
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*searches.values(), return_exceptions=True)
+    # Model candidates may miss an old name or a local school. Search the
+    # supplied wording across public registries, school sites, and open web.
+    # Social/Baidu results are discovery leads; a formal name still needs an
+    # education authority, school/education domain, or known official site.
+    queries = (
+        f'"{name}" 学校 全称 更名 教育局 site:gov.cn',
+        f'"{name}" 学校 简介 校区 site:edu.cn',
+        f'"{name}" 学校 登记 site:moe.gov.cn',
+        f'"{name}" 学校 官网 公众号 百度百科',
+    )
+    async def discover(query):
+        try:
+            return await asyncio.wait_for(search(query, 8), timeout=12)
+        except Exception:
+            return []
+    for rows in await asyncio.gather(*(discover(query) for query in queries)):
         for row in rows if isinstance(rows, list) else []:
             if not isinstance(row, dict):
                 continue
-            official = (urlsplit(school_official_url(candidate)).hostname or '').lower()
-            host = (urlsplit(str(row.get('url') or row.get('link') or '')).hostname or '').lower()
-            if not _authority(row) and not (official and host == official):
-                continue
+            url = str(row.get('url') or row.get('link') or '')
+            host = (urlsplit(url).hostname or '').lower()
             title = str(row.get('title') or '')
             corpus = normalized_school(title + '。' + str(row.get('snippet') or ''))
-            if candidate in corpus and school_result_matches(candidate, corpus):
-                return candidate
-            # Search may reveal the school's official spelling or newer name.
-            for part in re.split(r'[|｜—-]', title):
-                formal = normalized_school(part)
-                if (4 <= len(formal) <= 70 and formal.endswith(('学校', '中学', '小学', '高中'))
-                        and _hint_related(name, formal) and _stage_fits(formal, context)
-                        and school_result_matches(formal, corpus)):
+            for formal in _source_school_names(title):
+                official = (urlsplit(school_official_url(formal)).hostname or '').lower()
+                if not (_authority(row) or official and host == official):
+                    continue
+                if (formal != name and _hint_related(name, formal) and _stage_fits(formal, context)
+                        and school_result_matches(formal, corpus)
+                        and not (name == '华二紫竹' and not _stage(context))):
                     return formal
-        # The dated education authority directory itself is usable evidence
-        # when the search provider returns nothing or omits that exact school.
-        if candidate == verified and verified != name:
-            return candidate
-        if school_registry_entry(candidate):
-            return candidate
     return ''
 
 
