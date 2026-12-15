@@ -12,9 +12,28 @@ const js = ts.transpileModule(page.slice(start, end), { compilerOptions: { targe
 function setup() {
   let messages = []
   const ref = { current: null }
-  const receive = new Function('wsMessage', 'setMessages_', 'currentAIMessageIdRef', 'updatePersona', 'audioStream', js)
+  const latestReplyIdRef = { current: null }
+  let guidance = null
+  const pendingReplyGuidance = (reply_id, reply_content) => ({ reply_id, reply_content, script: '' })
+  const receive = new Function(
+    'wsMessage', 'setMessages_', 'currentAIMessageIdRef', 'updatePersona', 'audioStream',
+    'latestReplyIdRef', 'setSpinGuidance', 'setSpinGuidanceStatus', 'setSpinGuidanceError',
+    'setSpinGuidanceDurationMs', 'pendingReplyGuidance', js,
+  )
   return {
-    send: event => receive(event, update => { messages = update(messages) }, ref, () => {}, { playStoredAudio() {}, autoPlayStoredAudio() {} }),
+    send: event => receive(
+      event,
+      update => { messages = update(messages) },
+      ref,
+      () => {},
+      { playStoredAudio() {}, autoPlayStoredAudio() {} },
+      latestReplyIdRef,
+      update => { guidance = typeof update === 'function' ? update(guidance) : update },
+      () => {},
+      () => {},
+      () => {},
+      pendingReplyGuidance,
+    ),
     messages: () => messages,
   }
 }
