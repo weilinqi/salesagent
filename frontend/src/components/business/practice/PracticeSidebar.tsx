@@ -12,6 +12,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 
 import type { DealProgress } from './DealProgressPanel'
 import type { PracticeTopic } from '../../../api/practice'
+import type { PreparationProfile } from './CustomerPreparation'
 
 export interface PracticeGuidance {
   reply_id?: string
@@ -55,6 +56,7 @@ interface Props {
   undoAction?: { label: string; onClick: () => void } | null
   /** 访前准备生成的话题卡（我的问题清单） */
   topics?: PracticeTopic[]
+  preparation?: PreparationProfile
   onToggleTopic?: (topicId: string, answered: boolean) => void
   collapsed: boolean
   onToggleCollapse: () => void
@@ -90,10 +92,11 @@ function SectionToggle({
 
 export default function PracticeSidebar({
   deal, guidance, materials, status, statusError, statusDurationMs,
-  pendingEvent, undoAction, topics, onToggleTopic, collapsed, onToggleCollapse, className = '',
+  pendingEvent, undoAction, topics, preparation, onToggleTopic, collapsed, onToggleCollapse, className = '',
 }: Props) {
   const [openSection, setOpenSection] = useState<'topics' | 'gaps' | 'facts' | 'refs' | null>(null)
   const [showProgressDetail, setShowProgressDetail] = useState(false)
+  const [showRecommendedGaps, setShowRecommendedGaps] = useState(false)
 
   const closingResult = deal?.closing?.result || null
   const closingReady = Boolean(
@@ -145,6 +148,27 @@ export default function PracticeSidebar({
   }, [closingReady, closingResult, deal?.closing?.reason, liveAdvice, guidance, nextQuestion, gap, checklist.length, filledCodes.size])
 
   const pendingSlots = slots.filter(slot => !slot.filled)
+  const institutionClient = /教培机构|培训机构|教育机构|校长|园长|机构负责人|校区负责人|机构老板|招生负责人|教务负责人|机构管理者/.test(preparation?.target || '')
+    || Boolean(preparation && !preparation.grade && !preparation.student_name && !preparation.subject
+      && ((preparation.scale && /教育|培训|教培|学院|校区/.test(preparation.organization || preparation.school))
+        || /教育集团|教育科技|培训中心|培训学校|教培|教育机构|培训机构|校区/.test(preparation.organization || preparation.school)))
+  const institutionLabels: Record<string, string> = {
+    existing_tutoring: '当前解决方式',
+    decision_maker: '决策参与人',
+    budget_range: '预算范围',
+    preferred_format: '合作形式',
+    schedule: '计划推进时间',
+  }
+  const institutionKeys = new Set(Object.keys(institutionLabels))
+  const visiblePendingSlots = institutionClient
+    ? pendingSlots.filter(slot => institutionKeys.has(slot.key))
+    : pendingSlots
+  const requiredPendingSlots = visiblePendingSlots.filter(slot => slot.level === 'required')
+  const recommendedPendingSlots = visiblePendingSlots.filter(slot => slot.level !== 'required')
+  const prioritySlotKey = institutionClient
+    ? deal?.gaps.find(item => institutionKeys.has(item.key))?.key
+      || (nextQuestion && institutionKeys.has(nextQuestion.code) ? nextQuestion.code : undefined)
+    : gap?.key || nextQuestion?.code
   const filledFacts = slots.filter(slot => slot.filled && slot.source !== 'preparation').map(slot => `${slot.label}：${slot.value}`)
   const preparedFacts = slots.filter(slot => slot.filled && slot.source === 'preparation')
   const parentFacts = useMemo(() => {
@@ -382,21 +406,83 @@ export default function PracticeSidebar({
 
         <SectionToggle
           open={openSection === 'gaps'}
-          label={`待确认的客户信息（还差 ${pendingSlots.length} 项）`}
+          label={`${institutionClient ? '机构待确认信息' : '待确认的客户信息'}（还差 ${visiblePendingSlots.length} 项）`}
           onClick={() => setOpenSection(openSection === 'gaps' ? null : 'gaps')}
         />
         {openSection === 'gaps' && (
-          <div className="space-y-1 rounded-lg bg-white p-2">
-            {pendingSlots.length === 0 && <p className="text-[11px] text-gray-400">当前没有待确认的字段</p>}
-            {pendingSlots.map((slot) => (
-              <div key={slot.key} className="rounded-md bg-gray-50 px-2 py-1.5">
-                <p className="text-[10px] text-gray-400">
-                  {slot.label}
-                  {slot.level !== 'required' && <span className="ml-1 text-gray-300">（加分）</span>}
+          <div className="space-y-2 rounded-lg bg-white p-2">
+            {institutionClient && preparation && (
+              <div className="rounded-md bg-blue-50 px-2.5 py-2">
+                <p className="text-[10px] font-medium text-blue-800">
+                  {preparation.organization || preparation.school || preparation.customer_name || '目标机构'}
+                  {preparation.scale ? ` · ${preparation.scale}` : ''}
                 </p>
-                {answeredCodes.has(slot.key) && <p className="text-[11px] text-gray-700">已问过，回答待确认</p>}
+                {(preparation.customer_name || preparation.target) && (
+                  <p className="mt-0.5 truncate text-[10px] text-blue-700">
+                    对接对象：{[preparation.customer_name, preparation.target].filter(Boolean).join(' · ')}
+                  </p>
+                )}
+                {preparation.product && <p className="mt-0.5 truncate text-[10px] text-blue-700">本次产品：{preparation.product}</p>}
+                {(preparation.needs || preparation.preferences || preparation.goal) && (
+                  <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-blue-700">
+                    {[
+                      preparation.needs && `需求：${preparation.needs}`,
+                      preparation.preferences && `顾虑：${preparation.preferences}`,
+                      preparation.goal && `练习目标：${preparation.goal}`,
+                    ].filter(Boolean).join(' · ')}
+                  </p>
+                )}
               </div>
-            ))}
+            )}
+            {visiblePendingSlots.length === 0 && <p className="text-[11px] text-gray-400">当前没有待确认的字段</p>}
+            {requiredPendingSlots.length > 0 && (
+              <section>
+                <p className="px-2 pb-1 text-[10px] font-medium text-gray-500">必问 · {requiredPendingSlots.length}</p>
+                <div className="divide-y divide-gray-100">
+                  {requiredPendingSlots.map(slot => {
+                    const answered = answeredCodes.has(slot.key)
+                    const isPriority = slot.key === prioritySlotKey
+                    return (
+                      <div key={slot.key} className={`flex min-h-8 items-center justify-between gap-2 rounded px-2 py-1 ${isPriority ? 'bg-blue-50' : ''}`}>
+                        <span className={`min-w-0 truncate text-[11px] ${isPriority ? 'font-medium text-blue-800' : 'text-gray-700'}`}>{institutionClient ? institutionLabels[slot.key] : slot.label}</span>
+                        <span className={`shrink-0 text-[10px] ${answered ? 'text-amber-600' : isPriority ? 'text-blue-600' : 'text-gray-400'}`}>
+                          {answered ? '已问待确认' : isPriority ? '建议优先' : '待询问'}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+            {recommendedPendingSlots.length > 0 && (
+              <section className="border-t border-gray-100 pt-1">
+                <button
+                  type="button"
+                  aria-expanded={showRecommendedGaps}
+                  onClick={() => setShowRecommendedGaps(value => !value)}
+                  className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[10px] font-medium text-gray-500 hover:bg-gray-50"
+                >
+                  <span>加分项 · {recommendedPendingSlots.length}</span>
+                  <span className="text-gray-400">{showRecommendedGaps ? '收起 ▴' : '展开 ▾'}</span>
+                </button>
+                {showRecommendedGaps && (
+                  <div className="divide-y divide-gray-100">
+                    {recommendedPendingSlots.map(slot => {
+                      const answered = answeredCodes.has(slot.key)
+                      const isPriority = slot.key === prioritySlotKey
+                      return (
+                        <div key={slot.key} className={`flex min-h-8 items-center justify-between gap-2 rounded px-2 py-1 ${isPriority ? 'bg-blue-50' : ''}`}>
+                          <span className={`min-w-0 truncate text-[11px] ${isPriority ? 'font-medium text-blue-800' : 'text-gray-700'}`}>{institutionClient ? institutionLabels[slot.key] : slot.label}</span>
+                          <span className={`shrink-0 text-[10px] ${answered ? 'text-amber-600' : isPriority ? 'text-blue-600' : 'text-gray-400'}`}>
+                            {answered ? '已问待确认' : isPriority ? '建议优先' : '待询问'}
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
           </div>
         )}
 

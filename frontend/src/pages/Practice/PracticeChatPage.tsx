@@ -855,6 +855,7 @@ const PracticeChatPage = () => {
         <PracticeSidebar
           key={currentSession?.id}
           deal={dealProgress}
+          preparation={currentSession?.customer_context?.preparation}
           guidance={spinGuidance || (currentSession?.training_mode === 'price_objection' ? INITIAL_PRICE_OBJECTION_GUIDANCE : INITIAL_SPIN_GUIDANCE)}
           materials={(
             <PracticeMaterialsPanel
