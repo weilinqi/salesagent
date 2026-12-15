@@ -43,6 +43,7 @@ class GuidanceState(TypedDict, total=False):
     search_attempted: bool
     last_search_query: str
     known_facts: str
+    preparation_background: list[dict[str, str]]
 
 
 def _json_object(text: str) -> dict[str, Any]:
@@ -66,6 +67,7 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
     ) or "尚无检索资料"
     training_mode = state.get("training_mode", "full")
     price_context = state.get("price_context") or {}
+    preparation_background = state.get("preparation_background") or []
     price_mode_rules = (
         "当前是价格异议处理专项。已知事实优先记录客户明确说出的价格顾虑、预算限制、比较对象、价值关注和决策条件。"
         "价格顾虑是主线；比较对象和价格比较方面只在需要解释价格差异时使用，不要求客户每一轮都重复 A/B 比较。"
@@ -86,11 +88,12 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
             "如果对话明确涉及具体学校、课程、价格、校区、退费/请假规则，或需要引用话术依据，"
             "先调用 search_knowledge 检索；普通寒暄和一般沟通不检索。若与上次资料主题相同，沿用已有资料，不要重复检索；只有主题发生变化或此前资料明显不适用时才再次检索。拿到工具结果后再输出。"
             "只能引用检索结果；无结果时明确写‘知识库未找到相关资料’，禁止补造。"
+            "开练前检索概括用于理解场景，不能作为客户已确认的事实或机构承诺；涉及课程、价格和政策的信息需要引用时，必须先检索知识库核实。"
             + price_mode_rules +
             "最终只输出JSON：{phase, focus, parent_facts:[...], unknowns:[...], next_step, reminder, script, references:[{source,text}], not_found}。"
             "focus/next_step/reminder/script简短且针对本轮。parent_facts和unknowns必须反映完整近期对话，不得丢弃仍有效的已知事实。references只能来自工具结果或传入的上一轮已核实资料。phase取Situation/Problem/Implication/Need-payoff之一。"
         )},
-        {"role": "user", "content": f"这是第 {state.get('round_number', 0)} 轮完整对话。\n当前训练模式：{training_mode}\n当前阶段：{state.get('phase', 'discovery')}\n价格比较资料：{json.dumps(price_context, ensure_ascii=False) if price_context else '无'}\n上一轮侧栏：{json.dumps(previous_summary, ensure_ascii=False)}\n上次检索主题：{state.get('last_search_query') or '无'}\n\n{state.get('known_facts') or '【已知事实】暂无'}\n\n最近对话：\n{state['transcript']}\n已核实资料：\n{facts}"},
+        {"role": "user", "content": f"这是第 {state.get('round_number', 0)} 轮完整对话。\n当前训练模式：{training_mode}\n当前阶段：{state.get('phase', 'discovery')}\n价格比较资料：{json.dumps(price_context, ensure_ascii=False) if price_context else '无'}\n开练前背景资料：{json.dumps(preparation_background, ensure_ascii=False) if preparation_background else '无'}\n上一轮侧栏：{json.dumps(previous_summary, ensure_ascii=False)}\n上次检索主题：{state.get('last_search_query') or '无'}\n\n{state.get('known_facts') or '【已知事实】暂无'}\n\n最近对话：\n{state['transcript']}\n已核实资料：\n{facts}"},
     ]
 
 
@@ -188,19 +191,45 @@ def _normalize(result: dict[str, Any], training_mode: str = "full") -> dict[str,
     }
 
 
-async def update_guidance(session_id: str) -> dict[str, Any] | None:
+async def update_guidance(session_id: str, context: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """Run a bounded tool-calling LangGraph agent and publish to the active socket."""
     from app.websocket.manager import manager, session_manager
 
     try:
         previous = getattr(manager, "_spin_guidance", {}).get(session_id, {})
-        context = session_manager.get_context(session_id) or []
+        context = context if context is not None else (session_manager.get_context(session_id) or [])
         recent = context[-20:]
         round_number = sum(1 for row in context if row.get("role") == "user")
         info = session_manager.get_session_info(session_id) or {}
         phase = info.get("current_phase") or "discovery"
         training_mode = (info.get("customer_context") or {}).get("training_mode", "full")
         preparation = (info.get("customer_context") or {}).get("preparation") or {}
+        raw_background = (info.get("customer_context") or {}).get("preparation_background") or {}
+        preparation_background = []
+        if isinstance(raw_background, dict):
+            if raw_background.get("overview"):
+                overview = raw_background["overview"]
+                if isinstance(overview, dict):
+                    preparation_background.append({
+                        "title": str(overview.get("title") or raw_background.get("organization") or "机构背景")[:100],
+                        "summary": str(overview.get("summary") or "")[:500],
+                        "caveat": "公开背景材料，仅供了解场景",
+                    })
+            elif raw_background.get("basic_background"):
+                preparation_background.append({
+                    "title": str(raw_background.get("organization") or "背景资料")[:100],
+                    "summary": str(raw_background["basic_background"])[:500],
+                    "caveat": "开练前填写的背景资料",
+                })
+            preparation_background = [
+                {
+                    "title": str(item.get("title") or "")[:100],
+                    "summary": str(item.get("summary") or "")[:500],
+                    "caveat": str(item.get("caveat") or "")[:300],
+                }
+                for item in (preparation_background + (raw_background.get("insights") or []))[:6]
+                if isinstance(item, dict)
+            ]
         price_context = {
             key: preparation.get(key, "")
             for key in ("price_brand_a", "price_brand_b", "price_brand_c", "price_comparison_aspect", "price_concern")
@@ -245,9 +274,14 @@ async def update_guidance(session_id: str) -> dict[str, Any] | None:
                                         "references": previous.get("references", []),
                                         "last_search_query": previous.get("last_search_query", ""),
                                         "known_facts": known_facts_text,
+                                        "preparation_background": preparation_background,
                                     },
                                       config={"recursion_limit": 5})
         guidance = _normalize(result, training_mode)
+        latest_reply = next((row for row in reversed(context)
+                             if row.get("role") in ("ai", "assistant")), {})
+        guidance["reply_id"] = latest_reply.get("id", "")
+        guidance["reply_content"] = str(latest_reply.get("content") or "")[:240]
         if known_facts_text:
             guidance["known_facts"] = known_facts_text
         states = getattr(manager, "_spin_guidance", None)

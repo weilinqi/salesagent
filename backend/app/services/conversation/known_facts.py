@@ -20,6 +20,8 @@ PREP_LABELS: tuple[tuple[str, str], ...] = (
     ("grade", "年级"),
     ("subject", "学科"),
     ("organization", "学校/机构"),
+    ("industry", "行业"),
+    ("scale", "规模"),
     ("product", "拟推荐课程"),
     ("enrolled_course", "已报课程"),
     ("enrollment_intent", "报名/续班意向"),
@@ -29,7 +31,13 @@ PREP_LABELS: tuple[tuple[str, str], ...] = (
     ("last_contact", "上次联系"),
     ("next_step", "下一步安排"),
     ("preferences", "顾虑"),
+    ("price_brand_a", "我方品牌"),
+    ("price_brand_b", "对比品牌"),
+    ("price_brand_c", "其他对比品牌"),
+    ("price_comparison_aspect", "价格比较方面"),
+    ("price_concern", "价格顾虑"),
     ("goal", "招生顾问的练习目标"),
+    ("follow_up_expectation", "回访预期"),
     ("extras", "补充信息"),
 )
 
@@ -41,9 +49,9 @@ RULE_LINE = (
 )
 
 
-def _clean(value: Any) -> str:
+def _clean(value: Any, limit: int = 120) -> str:
     text = str(value or "").strip()
-    return "" if text in UNKNOWN_VALUES else text[:120]
+    return "" if text in UNKNOWN_VALUES else text[:limit]
 
 
 def _slot_entries(deal_state: dict[str, Any] | None) -> list[tuple[str, str, str, Any]]:
@@ -83,7 +91,7 @@ def build_known_facts(
     prep = dict(preparation) if isinstance(preparation, dict) else {}
     if prep.get("school"):
         prep["organization"] = prep["school"]
-    prep_rows = [(label, _clean(prep.get(key))) for key, label in PREP_LABELS]
+    prep_rows = [(label, _clean(prep.get(key), 1000)) for key, label in PREP_LABELS]
     prep_rows = [(label, value) for label, value in prep_rows if value]
     if prep_rows:
         lines.append("【对练前准备资料】")

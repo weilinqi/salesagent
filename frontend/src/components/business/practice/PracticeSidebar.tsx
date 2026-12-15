@@ -14,6 +14,8 @@ import type { DealProgress } from './DealProgressPanel'
 import type { PracticeTopic } from '../../../api/practice'
 
 export interface PracticeGuidance {
+  reply_id?: string
+  reply_content?: string
   phase: string
   focus: string
   parent_facts: string[]
@@ -109,10 +111,11 @@ export default function PracticeSidebar({
   const answeredCodes = new Set(checklist.filter(topic => topic.answered).map(topic => topic.code))
   const gap = deal?.gaps.find(item => !filledCodes.has(item.key) && !answeredCodes.has(item.key))
   const nextQuestion = checklist.find(topic => !topic.answered)
-  const questionKey = (value: string) => value.replace(/[\s\p{P}]/gu, '').toLowerCase()
-  const answeredQuestions = new Set(checklist.filter(topic => topic.answered).map(topic => questionKey(topic.question)))
-  const liveAdvice = guidance && !guidance.isInitial && guidance.script && !answeredQuestions.has(questionKey(guidance.script))
+  const liveAdvice = guidance?.reply_id && guidance.script
   const focus = useMemo(() => {
+    if (liveAdvice) {
+      return { tone: 'spin' as const, title: guidance.next_step, script: guidance.script, hint: guidance.focus }
+    }
     if (closingReady && closingResult) {
       return {
         tone: 'closing' as const,
@@ -120,9 +123,6 @@ export default function PracticeSidebar({
         script: '',
         hint: deal?.closing?.reason || '',
       }
-    }
-    if (liveAdvice) {
-      return { tone: 'spin' as const, title: guidance.next_step, script: guidance.script, hint: guidance.focus }
     }
     if (nextQuestion) {
       return { tone: 'spin' as const, title: nextQuestion.label, script: nextQuestion.question, hint: nextQuestion.why || '' }
@@ -247,6 +247,11 @@ export default function PracticeSidebar({
           )}
         </div>
         <p className="mt-1.5 text-sm font-medium leading-snug text-gray-900">{focus.title}</p>
+        {liveAdvice && guidance?.reply_content && (
+          <p className="mt-1.5 text-[10px] leading-snug text-gray-500">
+            客户刚才说：{guidance.reply_content}
+          </p>
+        )}
         {focus.script && (
           <p className="mt-2 rounded-lg bg-blue-50 px-2 py-1.5 text-[12px] leading-snug text-blue-900">
             “{focus.script}”
