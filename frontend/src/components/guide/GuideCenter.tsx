@@ -9,6 +9,13 @@ import GuideTaskCard, { type GuideTaskCardView } from './GuideTaskCard'
 // Keep the navigation deliberately limited to product-level modules. Individual
 // buttons and settings appear inside the relevant module instead of the sidebar.
 const GUIDE_MODULE_SECTIONS = GUIDE_SECTIONS.filter(section => section.id !== 'navigation')
+const PRACTICE_TASK_ORDER = ['select-training-module', 'prepare-practice', 'research-or-kb-search', 'materials-and-talking-points', 'live-coaching-panel', 'milestone-trial', 'practice-timer', 'end-practice']
+const moduleTasks = (sectionId: string) => {
+  const tasks = GUIDE_DEMOS[sectionId] || []
+  return sectionId === 'practice'
+    ? [...tasks].sort((a, b) => PRACTICE_TASK_ORDER.indexOf(a.id) - PRACTICE_TASK_ORDER.indexOf(b.id))
+    : tasks
+}
 
 function QuickControlList({ section, search }: { section: (typeof GUIDE_SECTIONS)[number]; search: string }) {
   const term = search.trim().toLowerCase()
@@ -24,7 +31,7 @@ function QuickControlList({ section, search }: { section: (typeof GUIDE_SECTIONS
         <span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 text-xs text-slate-600">+</span>
         功能速览（{controls.length} 项）
       </summary>
-      <p className="mt-2 text-xs leading-5 text-slate-500">简单功能用一句话说明；复杂流程请查看上方的分步截图或动效演示。</p>
+      <p className="mt-2 text-xs leading-5 text-slate-500">简单功能用一句话说明；复杂流程请查看上方的分步操作。</p>
       <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {controls.map(control => (
           <div key={control.label} className="rounded-lg border border-slate-200 bg-white p-3">
@@ -45,6 +52,7 @@ export default function GuideCenter() {
   } = useGuide()
   const [search, setSearch] = useState('')
   const [guideView, setGuideView] = useState<GuideTaskCardView>('static')
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const currentSection = GUIDE_SECTIONS.find(section => section.id === sectionId) || null
 
@@ -65,7 +73,7 @@ export default function GuideCenter() {
     const term = search.trim().toLowerCase()
     if (!term) return GUIDE_MODULE_SECTIONS
     return GUIDE_MODULE_SECTIONS.filter(section => {
-      const demos = GUIDE_DEMOS[section.id] || []
+      const demos = moduleTasks(section.id)
       return section.title.toLowerCase().includes(term) ||
         section.summary.toLowerCase().includes(term) ||
         demos.some(task =>
@@ -78,9 +86,7 @@ export default function GuideCenter() {
 
   const visibleTasks = useMemo(() => {
     if (!currentSection) return []
-    // Every module remains documented. Tasks without a curated PPT screenshot
-    // use a compact static example instead of a fabricated animation.
-    const tasks = GUIDE_DEMOS[currentSection.id] || []
+    const tasks = moduleTasks(currentSection.id)
     const term = search.trim().toLowerCase()
     if (!term) return tasks
     return tasks.filter(task =>
@@ -89,6 +95,12 @@ export default function GuideCenter() {
       task.steps.some(step => step.toLowerCase().includes(term)),
     )
   }, [currentSection, search])
+  const selectedTask = visibleTasks.find(task => task.id === selectedTaskId) || visibleTasks[0]
+
+  useEffect(() => {
+    setSelectedTaskId(null)
+    contentRef.current?.scrollTo({ top: 0 })
+  }, [sectionId])
 
   if (isLoading || !isAuthenticated || isAiConversationPath(location.pathname)) return null
 
@@ -102,7 +114,7 @@ export default function GuideCenter() {
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-100 text-xl text-blue-700">?</div>
                 <div>
                   <h2 className="text-lg font-bold text-gray-900">{mode === 'overview' ? '使用说明' : `${currentSection?.title || ''}详细说明`}</h2>
-                  <p className="text-xs text-gray-500">{mode === 'overview' ? '先看大板块，再按任务查看分步截图和单次动态演示' : '复杂任务提供带编号截图和模拟鼠标操作，简单功能集中在速览中'}</p>
+                  <p className="text-xs text-gray-500">{mode === 'overview' ? '选择板块和任务，再按步骤查看操作说明' : '一次查看一个任务；可逐步阅读，或自动播放步骤'}</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -152,9 +164,9 @@ export default function GuideCenter() {
                   <div className="mx-auto max-w-5xl space-y-4">
                     <section className="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50 to-white p-5">
                       <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">欢迎使用销售智能体</p>
-                      <h3 className="mt-2 text-2xl font-bold text-gray-900">按任务学习，用真实示例看懂结果</h3>
+                      <h3 className="mt-2 text-2xl font-bold text-gray-900">按任务和步骤学习操作</h3>
                       <p className="mt-2 max-w-3xl text-sm leading-6 text-gray-600">
-                        左侧只保留大板块。进入板块后，复杂任务提供按 1、2、3 标注的分步截图与动态演示；简单功能用一句话快速说明。
+                        左侧选择板块，再选择任务。已核对的页面提供截图；其余步骤直接说明操作，避免用模拟画面代替真实界面。
                       </p>
                     </section>
 
@@ -177,10 +189,10 @@ export default function GuideCenter() {
                           </button>
                         </div>
                         <div className="mt-3 flex flex-wrap gap-2">
-                          {(GUIDE_DEMOS[section.id] || []).slice(0, 4).map(task => (
+                          {moduleTasks(section.id).slice(0, 4).map(task => (
                             <span key={task.id} className="rounded-full bg-slate-50 px-3 py-1.5 text-xs text-gray-700">▶ {task.title}</span>
                           ))}
-                          <span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700">静态 + 动态</span>
+                          <span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700">逐步阅读 + 自动播放</span>
                         </div>
                       </article>
                     ))}
@@ -193,9 +205,9 @@ export default function GuideCenter() {
                   <div className="mx-auto max-w-5xl space-y-5">
                     <div className="sticky top-0 z-20 -mx-4 border-b border-slate-200 bg-slate-50/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
                       <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
-                        <div><p className="text-sm font-semibold text-slate-900">查看方式</p><p className="text-xs text-slate-500">所有重点任务统一切换，滚动阅读时按钮始终在顶部。</p></div>
+                        <div><p className="text-sm font-semibold text-slate-900">查看方式</p><p className="text-xs text-slate-500">两种方式使用同一组步骤，截图只展示已核对的界面。</p></div>
                         <div className="flex rounded-lg bg-slate-200 p-1">
-                          <button type="button" onClick={() => setGuideView('static')} aria-pressed={guideView === 'static'} className={`rounded-md px-3 py-2 text-xs font-semibold transition ${guideView === 'static' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}>分步截图</button>
+                          <button type="button" onClick={() => setGuideView('static')} aria-pressed={guideView === 'static'} className={`rounded-md px-3 py-2 text-xs font-semibold transition ${guideView === 'static' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}>分步说明</button>
                           <button type="button" onClick={() => setGuideView('dynamic')} aria-pressed={guideView === 'dynamic'} className={`rounded-md px-3 py-2 text-xs font-semibold transition ${guideView === 'dynamic' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}>动效演示</button>
                         </div>
                       </div>
@@ -217,12 +229,14 @@ export default function GuideCenter() {
                       </div>
                     </section>
 
-                    <section className="space-y-12">
-                      <div className="flex flex-col gap-1">
-                        <h3 className="text-lg font-bold text-gray-900">任务演示</h3>
-                        <p className="text-sm text-gray-500">截图模式按编号逐步讲解；动效模式模拟鼠标移动、点击、输入、弹窗和页面状态变化。</p>
+                    <section className="space-y-5">
+                      <div><h3 className="text-lg font-bold text-gray-900">选择要完成的任务</h3><p className="mt-1 text-sm text-gray-500">每次只展示一个任务，按步骤查看操作与结果。</p></div>
+                      <div className="grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]">
+                        <nav aria-label="使用说明任务" className="flex gap-2 overflow-x-auto lg:flex-col lg:overflow-visible">
+                          {visibleTasks.map((task, index) => <button key={task.id} type="button" aria-current={selectedTask?.id === task.id ? 'step' : undefined} onClick={() => { setSelectedTaskId(task.id); contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' }) }} className={`min-w-[12rem] rounded-xl border px-3 py-3 text-left text-sm transition lg:min-w-0 ${selectedTask?.id === task.id ? 'border-blue-300 bg-blue-50 font-semibold text-blue-800' : 'border-slate-200 bg-white text-slate-700 hover:border-blue-200'}`}><span className="mr-2 text-xs text-slate-400">{index + 1}.</span>{task.title}</button>)}
+                        </nav>
+                        {selectedTask && <GuideTaskCard key={selectedTask.id} task={selectedTask} view={guideView} />}
                       </div>
-                      {visibleTasks.map((task, index) => <div key={task.id} className={index === 0 ? '' : 'border-t-4 border-slate-200 pt-10'}><GuideTaskCard task={task} view={guideView} /></div>)}
                       {visibleTasks.length === 0 && (
                         <div className="rounded-xl bg-white p-10 text-center text-sm text-gray-500">没有找到相关任务。</div>
                       )}
