@@ -101,6 +101,23 @@ const INITIAL_PRICE_OBJECTION_GUIDANCE: SpinGuidanceData = {
   isInitial: true,
 }
 
+function pendingReplyGuidance(replyId: string, replyContent: string): SpinGuidanceData {
+  return {
+    reply_id: replyId,
+    reply_content: replyContent,
+    phase: 'Situation',
+    focus: '结合客户本轮回应整理下一步',
+    parent_facts: [],
+    unknowns: [],
+    next_step: '正在根据客户刚才的回应生成建议',
+    reminder: '',
+    script: '',
+    references: [],
+    not_found: false,
+    isInitial: false,
+  }
+}
+
 async function blobToBase64(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer())
   let binary = ''
@@ -363,7 +380,8 @@ const PracticeChatPage = () => {
 
   const handleMessage = useCallback((wsMessage: StreamMessage) => {
     if (wsMessage.type === 'spin_guidance_status') {
-      if (wsMessage.data?.reply_id !== latestReplyIdRef.current) return
+      const statusReplyId = wsMessage.data?.reply_id as string | undefined
+      if (statusReplyId && statusReplyId !== latestReplyIdRef.current) return
       const status = wsMessage.data?.status
       if (status === 'updating' || status === 'updated' || status === 'error') {
         setSpinGuidanceStatus(status)
@@ -383,8 +401,12 @@ const PracticeChatPage = () => {
       return
     }
     if (wsMessage.type === 'spin_guidance' && wsMessage.data) {
-      if ((wsMessage.data.reply_id as string | undefined) !== latestReplyIdRef.current) return
-      setSpinGuidance(wsMessage.data as unknown as SpinGuidanceData)
+      const received = wsMessage.data as unknown as SpinGuidanceData
+      if (received.reply_id && received.reply_id !== latestReplyIdRef.current) return
+      setSpinGuidance({
+        ...received,
+        reply_id: received.reply_id || latestReplyIdRef.current || undefined,
+      })
       setSpinGuidanceError(null)
       return
     }
@@ -455,8 +477,8 @@ const PracticeChatPage = () => {
       const newMsgId = wsMessage.id || `msg-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
       currentAIMessageIdRef.current = newMsgId
       latestReplyIdRef.current = newMsgId
-      setSpinGuidance(null)
-      setSpinGuidanceStatus(null)
+      setSpinGuidance(pendingReplyGuidance(newMsgId, contentPrefix))
+      setSpinGuidanceStatus('updating')
       setSpinGuidanceError(null)
       setSpinGuidanceDurationMs(null)
       const newMessage: MessageItem = {
@@ -484,7 +506,7 @@ const PracticeChatPage = () => {
         currentAIMessageIdRef.current = newMsgId
         latestReplyIdRef.current = newMsgId
         if (wsMessage.data?.guidance_expected !== false) {
-          setSpinGuidance(null)
+          setSpinGuidance(pendingReplyGuidance(newMsgId, content))
           setSpinGuidanceStatus('updating')
           setSpinGuidanceError(null)
           setSpinGuidanceDurationMs(null)
@@ -546,6 +568,10 @@ const PracticeChatPage = () => {
         const targetId = wsMessage.id || currentAIMessageIdRef.current || `msg-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
         currentAIMessageIdRef.current = targetId
         latestReplyIdRef.current = targetId
+        setSpinGuidance(previous => previous?.reply_id === targetId
+          ? { ...previous, reply_content: contentPrefix }
+          : pendingReplyGuidance(targetId, contentPrefix))
+        setSpinGuidanceStatus('updating')
         setMessages_(prev => {
           if (prev.some(m => m.id === targetId)) {
             return prev.map(m => m.id === targetId ? { ...m, content: contentPrefix } : m)

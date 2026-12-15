@@ -115,7 +115,16 @@ export default function PracticeSidebar({
   const gap = deal?.gaps.find(item => !filledCodes.has(item.key) && !answeredCodes.has(item.key))
   const nextQuestion = checklist.find(topic => !topic.answered)
   const liveAdvice = guidance?.reply_id && guidance.script
+  const guidancePending = status === 'updating' && Boolean(guidance?.reply_id)
   const focus = useMemo(() => {
+    if (guidancePending) {
+      return {
+        tone: 'spin' as const,
+        title: '正在结合客户本轮回应整理下一步',
+        script: '',
+        hint: guidance?.reply_content ? '已收到客户回应，正在生成针对本轮的建议' : '等待本轮对练回应完成',
+      }
+    }
     if (liveAdvice) {
       return { tone: 'spin' as const, title: guidance.next_step, script: guidance.script, hint: guidance.focus }
     }
@@ -145,7 +154,7 @@ export default function PracticeSidebar({
       script: showOpening ? guidance.script : '',
       hint: '',
     }
-  }, [closingReady, closingResult, deal?.closing?.reason, liveAdvice, guidance, nextQuestion, gap, checklist.length, filledCodes.size])
+  }, [closingReady, closingResult, deal?.closing?.reason, liveAdvice, guidancePending, guidance, nextQuestion, gap, checklist.length, filledCodes.size])
 
   const pendingSlots = slots.filter(slot => !slot.filled)
   const institutionClient = /教培机构|培训机构|教育机构|校长|园长|机构负责人|校区负责人|机构老板|招生负责人|教务负责人|机构管理者/.test(preparation?.target || '')
@@ -271,7 +280,7 @@ export default function PracticeSidebar({
           )}
         </div>
         <p className="mt-1.5 text-sm font-medium leading-snug text-gray-900">{focus.title}</p>
-        {liveAdvice && guidance?.reply_content && (
+        {guidance?.reply_id && guidance.reply_content && (
           <p className="mt-1.5 text-[10px] leading-snug text-gray-500">
             客户刚才说：{guidance.reply_content}
           </p>
