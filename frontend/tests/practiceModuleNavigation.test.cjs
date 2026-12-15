@@ -82,6 +82,25 @@ test('a new customer entry still opens follow-up after returning to module selec
   assert.equal(preparation.props.initialProfile.customer_name, 'customer-b')
 })
 
+test('customer selection returns to each original practice mode with the selected row', async () => {
+  for (const trainingMode of ['full', 'rejection', 'price_objection']) {
+    const selected = {
+      selectionReturn: { trainingMode, draft: { goal: '预约试听', needs: '想了解课程' } },
+      userContext: { customer_table_source: { tableId: 'table', rowId: 'customer-a' } },
+    }
+    const app = setup(undefined, selected)
+    const tree = await app.render()
+    const preparation = nodes(tree).find(node => node.type === 'CustomerPreparation')
+    assert.equal(preparation.props.trainingMode, trainingMode)
+    assert.equal(preparation.props.initialProfile.customer_name, 'customer-a')
+    assert.equal(preparation.props.initialProfile.goal, '预约测评')
+    assert.equal(preparation.props.initialProfile.needs, '想了解课程')
+    assert.ok(!nodes(tree).some(node => node.type === 'button' && text(node) === '回访纪要 PDF'))
+    await preparation.props.onStart(preparation.props.initialProfile)
+    assert.equal(app.starts[0].customerContext.training_mode, trainingMode)
+  }
+})
+
 const historyKey = 'sales-agent-practice-profile-history:user'
 const profile = name => ({
   customer_name: name, industry: '教育培训', product: '数学课', target: '学生家长',

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, PointerEvent as ReactPointerEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import customerTableApi from '../../api/customerTables'
 import FollowUpArchive from '../../components/business/customers/FollowUpArchive'
 import PendingReviewTable from '../../components/business/customers/PendingReviewTable'
+import type { PreparationProfile } from '../../components/business/practice/CustomerPreparation'
 import type {
   CustomerColumn,
   CustomerRow,
@@ -150,8 +151,19 @@ function SelectionSquare({ selected, partial = false, label, onClick, disabled =
   )
 }
 
-export default function CustomerManagementPage() {
+export default function CustomerManagementPage({ selectionMode = false }: { selectionMode?: boolean }) {
   const navigate = useNavigate()
+  const location = useLocation()
+  const { trainingMode } = useParams()
+  const selectionTrainingMode = selectionMode && (trainingMode === 'full' || trainingMode === 'rejection' || trainingMode === 'price_objection') ? trainingMode : null
+  const selectionDraft = (location.state as { selectionDraft?: Partial<PreparationProfile> } | null)?.selectionDraft
+  const returnToPractice = (row?: { tableId: string; rowId: string }) => {
+    if (!selectionTrainingMode) return
+    navigate('/practice', { state: {
+      selectionReturn: { trainingMode: selectionTrainingMode, draft: selectionDraft },
+      userContext: row ? { customer_table_source: row } : undefined,
+    } })
+  }
   const [tables, setTables] = useState<CustomerTableSummary[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<CustomerTableDetail | null>(null)
@@ -637,6 +649,7 @@ export default function CustomerManagementPage() {
             <p className="mt-1 text-sm text-gray-500">上传任意格式的客户表格，AI 自动识别列含义并生成可编辑网页表格。</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {selectionTrainingMode && <button type="button" onClick={() => returnToPractice()} className="rounded-xl border border-gray-300 bg-white px-5 py-3 text-base font-medium text-gray-700 hover:bg-gray-50">返回对练准备</button>}
             <button
               type="button"
               onClick={() => setShowFollowUpArchive(true)}
@@ -867,7 +880,7 @@ export default function CustomerManagementPage() {
                       <table ref={utilityTableRef} className="h-full border-collapse text-left">
                         <thead className="sticky top-0 z-10 bg-gray-100">
                           <tr ref={utilityHeaderRef} className="h-16">
-                            <th className="w-[5.5rem] border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">回访</th>
+                            <th className="w-[5.5rem] border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">{selectionTrainingMode ? '选择' : '回访'}</th>
                             {isSelectionMode && (
                               <th className="w-16 border-b border-r border-red-200 bg-red-50/80 px-2 py-3 text-center">
                                 <SelectionSquare
@@ -899,10 +912,12 @@ export default function CustomerManagementPage() {
                                 <td className={`w-[5.5rem] border-r border-gray-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white'}`}>
                                   <button
                                     type="button"
-                                    onClick={() => navigate('/practice', { state: { customerContext: { training_mode: 'follow_up', industry: '', scale: '', pain_points: [] }, userContext: { follow_up_source: { tableId: detail.id, rowId: row.id } } } })}
+                                    onClick={() => selectionTrainingMode
+                                      ? returnToPractice({ tableId: detail.id, rowId: row.id })
+                                      : navigate('/practice', { state: { customerContext: { training_mode: 'follow_up', industry: '', scale: '', pain_points: [] }, userContext: { follow_up_source: { tableId: detail.id, rowId: row.id } } } })}
                                     className="rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                                    title="基于这条客户记录开始回访练习"
-                                  >回访</button>
+                                    title={selectionTrainingMode ? '选择这条客户记录并返回对练准备' : '基于这条客户记录开始回访练习'}
+                                  >{selectionTrainingMode ? '选择' : '回访'}</button>
                                 </td>
                                 {isSelectionMode && (
                                   <td className={`w-16 border-r border-red-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white/80'}`}>

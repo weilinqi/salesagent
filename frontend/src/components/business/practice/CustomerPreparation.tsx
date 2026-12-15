@@ -17,27 +17,17 @@ const priceFields: Field[] = [
 ]
 const commonFields: Field[] = [
   ['customer_name', '客户姓名', '必填'],
-  ['school', '学校', '必填'],
+  ['school', '学校', '可选'],
   ['grade', '学段／年级', '可选'],
-]
-// 从客户表格带入的常见信息：放在对象信息里可见可改，均为可选，不阻塞开始对练
-const importedFields: Field[] = [
-  ['target', '沟通对象身份', '可选'],
-  ['student_name', '学生姓名', '可选'],
-  ['subject', '关注学科', '可选'],
-  ['enrolled_course', '已报课程', '可选'],
-  ['enrollment_intent', '报名／续班意向', '可选'],
 ]
 const standardFields: Field[] = [
   ...commonFields,
-  ...importedFields,
   ['needs', '学习情况与需求', '可选'],
   ['product', '拟推荐课程或服务', '必填'],
   ['goal', '本次沟通目标', '必填'],
 ]
 const followUpFields: Field[] = [
   ...commonFields,
-  ...importedFields,
   ['history_summary', '历史沟通摘要', '可选'],
   ['current_progress', '当前进度', '可选'],
   ['product', '拟推荐课程或服务', '必填'],
@@ -45,7 +35,6 @@ const followUpFields: Field[] = [
 ]
 const priceObjectionFields: Field[] = [
   ...commonFields,
-  ...importedFields,
   ['product', '拟推荐课程或服务', '必填'],
   ...priceFields,
   ['goal', '本次沟通目标', '必填'],
@@ -206,21 +195,7 @@ function localPriceComparison(profile: PreparationProfile): PriceComparison | un
   }
 }
 
-/** 把后端 extras 字符串（"标签：值；标签：值"）拆成可展示的行。 */
-function parseExtras(text: string): Array<{ label: string; value: string }> {
-  return text
-    .split(/[；;]/)
-    .map(part => part.trim())
-    .filter(Boolean)
-    .map(part => {
-      const index = part.search(/[:：]/)
-      if (index < 0) return { label: '补充信息', value: part }
-      return { label: part.slice(0, index).trim() || '补充信息', value: part.slice(index + 1).trim() }
-    })
-    .filter(row => row.value)
-}
-
-export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange, onBackgroundChange, onScriptsChange, sourceLabel = '手填 · 内部' }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; onBackgroundChange?: (value: Background | null) => void; onScriptsChange?: (key: string, scripts: string[]) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background, preparedTopics?: PreparedTopic[], scripts?: string[]) => Promise<void>; starting: boolean; sourceLabel?: string }) {
+export default function CustomerPreparation({ onStart, starting, initialProfile, trainingMode = 'full', onProfileChange, onBackgroundChange, onScriptsChange }: { trainingMode?: 'full' | 'rejection' | 'price_objection' | 'follow_up'; onProfileChange?: (profile: PreparationProfile) => void; onBackgroundChange?: (value: Background | null) => void; onScriptsChange?: (key: string, scripts: string[]) => void; initialProfile?: Partial<PreparationProfile>; onStart: (profile: PreparationProfile, background?: Background, preparedTopics?: PreparedTopic[], scripts?: string[]) => Promise<void>; starting: boolean }) {
   const [profile, setProfile] = useState<PreparationProfile>(() => {
     const restored = restoreProfile(initialProfile)
     if (trainingMode === 'follow_up') {
@@ -281,14 +256,6 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   }
   const isFollowUp = trainingMode === 'follow_up'
   const visibleFields = trainingMode === 'price_objection' ? priceObjectionFields : isFollowUp ? followUpFields : standardFields
-  const extrasRows = parseExtras(profile.extras)
-  // 沟通记录单独成行放进补充信息；回访模式下它已经在「历史沟通摘要」里，避免重复
-  const supplementRows = [
-    ...(profile.history_summary.trim() && !visibleFields.some(([key]) => key === 'history_summary')
-      ? [{ label: '沟通记录', value: profile.history_summary.trim() }]
-      : []),
-    ...extrasRows,
-  ]
   const missingRequiredFields = visibleFields.filter(([key, , requirement]) => requirement === '必填' && !(
     trainingMode === 'price_objection' ? priceFieldReady(key) : isKnown(profile[key])
   ))
@@ -503,7 +470,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
       <div className="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
         <h3 className="text-base font-medium text-gray-900">{isFollowUp ? '客户信息 · 可直接修改' : '对象信息 · 可直接修改'}</h3>
-        <span className={`rounded px-2 py-0.5 text-[10px] font-normal ${sourceLabel.startsWith('客户表格') ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>{sourceLabel}</span>
+        <span className="rounded bg-gray-100 px-2 py-0.5 text-[10px] font-normal text-gray-500">手填 · 内部</span>
       </div>
       {visibleFields.map(([key, label, requirement]) => <label key={key} className="flex flex-col gap-2 border-b border-gray-100 px-4 py-3 last:border-b-0 sm:flex-row sm:items-start">
         <span className="shrink-0 text-sm text-gray-900 sm:w-52">{label} <span className={requirement === '必填' ? 'rounded bg-red-50 px-1.5 py-0.5 text-xs font-bold text-red-700 ring-1 ring-inset ring-red-200' : 'text-xs font-normal text-gray-400'}>{requirement}</span></span>
@@ -511,43 +478,6 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
           ? <textarea aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} rows={2} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value }))} placeholder={fieldPlaceholders[key]} className="min-w-0 flex-1 rounded-lg border border-gray-200 px-3 py-2 text-sm leading-6 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50" />
           : <input aria-label={label} value={profile[key]} maxLength={1000} disabled={starting} onBlur={key === 'customer_name' ? completeContact : key === 'product' ? () => setProfile(prev => ({ ...prev, product: courseFromSubject(prev.product) })) : undefined} onChange={event => setProfile(prev => ({ ...prev, [key]: event.target.value, ...(key === 'school' ? { organization: event.target.value } : {}), ...(key === 'product' ? { subject: subjectFromProduct(event.target.value) } : {}) }))} placeholder={fieldPlaceholders[key] || requirement} className="min-w-0 flex-1 rounded-lg border border-gray-200 px-3 py-2 text-sm outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50" />}
       </label>)}
-    </div>
-
-    {/* 补充信息：客户表格里没有对应字段的内容，放在对象信息下方 */}
-    <div className="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
-      <div className="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
-        <div>
-          <h3 className="text-base font-medium text-gray-900">补充信息</h3>
-          <p className="mt-0.5 text-xs text-gray-500">客户表格中没有对应字段的内容，会作为背景带给 AI 客户。</p>
-        </div>
-        <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-normal text-emerald-700">客户表格 · 内部</span>
-      </div>
-      {supplementRows.length > 0 ? (
-        <ul className="divide-y divide-gray-100 px-4 text-sm">
-          {supplementRows.map((row, index) => (
-            <li key={`${row.label}-${index}`} className="flex flex-col gap-1 py-2 sm:flex-row sm:gap-3">
-              <span className="shrink-0 text-gray-500 sm:w-52">{row.label}</span>
-              <span className="min-w-0 flex-1 break-words text-gray-900">{row.value}</span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <div className="px-4 py-3">
-          <label className="block text-sm text-gray-600">
-            暂无表格补充内容，可手动填写
-            <textarea
-              aria-label="补充信息"
-              value={profile.extras}
-              maxLength={1000}
-              disabled={starting}
-              rows={3}
-              onChange={event => setProfile(prev => ({ ...prev, extras: event.target.value }))}
-              placeholder="例如：家长提到周末才有空、孩子在住宿班、上次到访关注价格…"
-              className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm leading-6 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50"
-            />
-          </label>
-        </div>
-      )}
     </div>
 
     {searchProgress && <p role="status" className="text-sm text-blue-600">

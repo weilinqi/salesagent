@@ -150,13 +150,13 @@ test('locating opens the embedded table and returning preserves the original pag
   }
   const h = harness({
     '../../api/customerTables': { __esModule: true, default: api },
-    'react-router-dom': { useNavigate: () => () => {} },
+    'react-router-dom': { useNavigate: () => () => {}, useLocation: () => ({ state: null }), useParams: () => ({}) },
     '../../components/business/customers/PendingReviewTable': { __esModule: true, default: 'PendingReviewTable' },
   })
   const Page = h.load('pages/Customers/CustomerManagementPage').default
   async function render() {
-    for (let i = 0; i < 5; i++) { h.render(Page); h.mount(); await settle() }
-    return h.render(Page)
+    for (let i = 0; i < 5; i++) { h.render(() => Page({})); h.mount(); await settle() }
+    return h.render(() => Page({}))
   }
   let tree = await render()
   button(tree, '下一页').props.onClick()
