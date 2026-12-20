@@ -51,7 +51,7 @@ function columnWidth(column: CustomerColumn, rows: CustomerRow[]) {
   const typeLabel = `${TYPE_LABELS[column.semantic_type] || column.semantic_type || ''}${column.confidence < 0.65 ? ' · 低置信度' : ''}`
   // Match the header's font sizes and padding, with room for the resize handle.
   const textWidth = (value: string, fontSize: number) => Array.from(value).reduce(
-    (width, character) => width + (/[^\x00-\x7f]/.test(character) ? fontSize : fontSize * 0.6), 0,
+    (width, character) => width + (character.charCodeAt(0) > 0x7f ? fontSize : fontSize * 0.6), 0,
   )
   const headerWidth = Math.ceil(Math.max(textWidth(column.label, 14) + 36, textWidth(typeLabel, 11) + 24))
   if (values.every(value => !value.trim())) return Math.max(80, headerWidth)
