@@ -186,3 +186,79 @@ test('locating opens the embedded table and returning preserves the original pag
   assert.equal(nodes(tree).find(node => node.type === 'input' && node.props.type === 'search').props.value, '客户88')
   assert.equal(calls.at(-1)[3], '客户88')
 })
+
+
+test('customer columns compact blank values and expand for populated pages without table width inflation', async () => {
+  const columns = [
+    { key: 'phone', label: '电话', semantic_type: 'phone', confidence: 1 },
+    { key: 'date', label: '报课时间（2）', semantic_type: 'date', confidence: 1 },
+    { key: 'note', label: '沟通记录', semantic_type: 'note', confidence: 1 },
+    { key: 'amount', label: '报课金额', semantic_type: 'amount', confidence: 0.5 },
+  ]
+  const api = {
+    listTables: async () => [{ id: 'a', name: '客户表', row_count: 6, columns, uncertain_count: 0 }],
+    getTable: async (_id, page = 1) => ({ id: 'a', name: '客户表', columns, total: 6, row_count: 6,
+      page, page_size: 5, uncertain_count: 0,
+      rows: [{ id: `row-${page}`, position: page, uncertain: [], original_cells: {},
+        cells: page === 1 ? { phone: '  ', note: '\n' }
+          : { phone: '13800138000', date: '2026-12-20', note: '需要沟通孩子学习情况和后续课程安排', amount: '0' } }],
+    }),
+  }
+  const h = harness({
+    '../../api/customerTables': { __esModule: true, default: api },
+    'react-router-dom': { useNavigate: () => () => {}, useLocation: () => ({ state: null }), useParams: () => ({}) },
+  })
+  const Page = h.load('pages/Customers/CustomerManagementPage').default
+  async function render() {
+    for (let i = 0; i < 5; i++) { h.render(() => Page({})); h.mount(); await settle() }
+    return h.render(() => Page({}))
+  }
+  let tree = await render()
+  const widths = tree => nodes(tree).filter(node => node.type === 'col').map(node => parseFloat(node.props.style.width) * (node.props.style.width.endsWith('rem') ? 16 : 1))
+  const blankWidths = widths(tree)
+  assert.deepEqual(blankWidths, [80, 129, 92, 115, 104, 96])
+  const table = nodes(tree).find(node => node.type === 'table' && node.props.className.includes('table-fixed'))
+  assert.ok(!table.props.className.includes('min-w-full'))
+  assert.equal(table.props.style.width, '616px')
+  button(tree, '下一页').props.onClick()
+  tree = await render()
+  const populatedWidths = widths(tree)
+  assert.deepEqual(populatedWidths.slice(0, 2), [125, 129])
+  assert.ok(populatedWidths[2] >= 224)
+  assert.equal(populatedWidths[3], 115)
+  button(tree, '上一页').props.onClick()
+  tree = await render()
+  assert.deepEqual(widths(tree), blankWidths)
+})
+
+
+test('short customer fields fit their headers and values while long and narrative fields keep their widths', async () => {
+  const fields = [
+    ['grade', '年级', 'text', '7', '八年级', 80],
+    ['employee', '员工姓名', 'person', '喻顾鑫', '李老师', 92],
+    ['parent', '家长信息', 'person', '张芷毓妈妈', '陈女士', 102],
+    ['level', '客户等级', 'status', 'c', 'A', 92],
+    ['subject', '薄弱学科', 'text', '英语', '数学', 92],
+    ['identifier', '编号', 'identifier', 'AB1234', '0', 83],
+    ['long', '其他信息', 'text', '短', '这是一个很长的信息字段需要保留原有的阅读空间以及完整的显示宽度', 280],
+    ['note', 'TMK沟通记录1次', 'note', '目前初二的课程学的差不多了，五月份有安排暑假班的打算'.repeat(3), '', 360],
+    ['shortNote', '沟通记录2次', 'note', '稍后联系', '', 224],
+    ['multiline', '多行', 'text', '第一行\n第二行', '', 132],
+  ]
+  const columns = fields.map(([key, label, semantic_type]) => ({ key, label, semantic_type, confidence: 1 }))
+  const rows = [3, 4].map((index, position) => ({ id: `r-${position}`, position: position + 1,
+    cells: Object.fromEntries(fields.map(field => [field[0], field[index]])), original_cells: {}, uncertain: [] }))
+  const api = {
+    listTables: async () => [{ id: 'a', name: '客户表', row_count: 2, columns, uncertain_count: 0 }],
+    getTable: async () => ({ id: 'a', name: '客户表', columns, rows, total: 2, row_count: 2, page: 1, page_size: 5, uncertain_count: 0 }),
+  }
+  const h = harness({
+    '../../api/customerTables': { __esModule: true, default: api },
+    'react-router-dom': { useNavigate: () => () => {}, useLocation: () => ({ state: null }), useParams: () => ({}) },
+  })
+  const Page = h.load('pages/Customers/CustomerManagementPage').default
+  for (let i = 0; i < 5; i++) { h.render(() => Page({})); h.mount(); await settle() }
+  const tree = h.render(() => Page({}))
+  const widths = nodes(tree).filter(node => node.type === 'col').slice(0, fields.length).map(node => parseFloat(node.props.style.width))
+  assert.deepEqual(widths, fields.map(field => field[5]))
+})
