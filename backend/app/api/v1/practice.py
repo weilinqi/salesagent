@@ -1277,6 +1277,13 @@ async def _prepare_background_result(body: BackgroundRequest, progress=None):
     options = {'school': body.school.strip(), 'admissions': body.public_only}
     if progress is not None:
         options['progress'] = progress
+        if body.public_only:
+            def publish(preview):
+                key = public_search_key(body.organization, body.product, body.subject, body.grade,
+                    body.training_mode, body.price_brand_a, body.price_brand_b, body.price_brand_c,
+                    body.price_comparison_aspect, body.school, body.context)
+                progress(92, '已找到公开来源，正在整理摘要', {**preview, 'search_key': key})
+            options['on_sources'] = publish
     if body.context.strip():
         options['school_context'] = body.context.strip()
     try:
@@ -1324,20 +1331,22 @@ async def start_background_job(body: BackgroundRequest):
     job = {'created_at': now, 'status': 'running', 'progress': 0, 'stage': '准备搜索'}
     _BACKGROUND_JOBS[job_id] = job
 
-    def update(percent, stage):
+    def update(percent, stage, preview=None):
         job['progress'] = max(job['progress'], min(99, int(percent)))
         job['stage'] = stage
+        if preview:
+            job['result'] = preview
 
     async def run():
         try:
-            job['result'] = await asyncio.wait_for(_prepare_background_result(body, update), timeout=90)
+            job['result'] = await asyncio.wait_for(_prepare_background_result(body, update), timeout=18)
             job.update(status='completed', progress=100, stage='搜索完成')
         except asyncio.CancelledError:
             job.update(status='failed', stage='搜索任务已中断')
             raise
         except asyncio.TimeoutError:
-            job['result'] = _fallback_background_result(body)
-            job.update(status='completed', progress=100, stage='公开搜索超时，已提供通用资料')
+            job['result'] = job.get('result') or _fallback_background_result(body)
+            job.update(status='completed', progress=100, stage='检索超时，已保留可用资料')
         except Exception:
             job['result'] = _fallback_background_result(body)
             job.update(status='completed', progress=100, stage='已提供通用资料')

@@ -53,9 +53,33 @@ test('partial profile automatically starts public research and SPIN preparation'
   const start = nodes(tree).find(node => node.type === 'button' && /请先补充必填信息/.test(text(node)))
   assert.equal(start.props.disabled, true)
   assert.ok(nodes(tree).some(node => typeof node.type === 'function' && node.type.name === 'SalesSuggestions'))
-  h.mount() // The background result triggers a new topic request.
+  h.mount() // Background updates should not restart the topic request.
   tree = h.render(() => Page(props))
   assert.ok(nodes(tree).some(node => text(node).includes('目前学习情况怎样？')))
+})
+
+test('public sources are available while the AI summary is pending', async () => {
+  const h = harness()
+  let polls = 0
+  h.client.defaults.adapter = async config => {
+    if (config.url.endsWith('/background/jobs')) return reply(config, { job_id: 'preview', progress: 0 })
+    if (config.url.endsWith('/jobs/preview')) {
+      polls++
+      return reply(config, { status: polls === 1 ? 'running' : 'completed', progress: polls === 1 ? 92 : 100,
+        result: { organization: '示例中学', sources: [], digest_version: 1,
+          insights: [{ title: '课程资料', summary: polls === 1 ? '先看原文' : '整理完毕', sources: [] }] } })
+    }
+    if (config.url.endsWith('/topics')) return reply(config, { topics: [] })
+    throw new Error(config.url)
+  }
+  const Page = h.load('components/business/practice/CustomerPreparation').default
+  const props = { starting: false, initialProfile: { school: '示例中学', product: '英语课程', target: '家长' }, onStart: async () => {} }
+  h.render(() => Page(props))
+  h.mount()
+  await new Promise(resolve => setTimeout(resolve, 500))
+  assert.match(text(h.render(() => Page(props))), /先看原文/)
+  await new Promise(resolve => setTimeout(resolve, 550))
+  assert.match(text(h.render(() => Page(props))), /整理完毕/)
 })
 
 test('unavailable research still shows cited course material and local SPIN questions', async () => {
@@ -119,11 +143,31 @@ test('suggestion bubbles request AI output on mount', async () => {
   const props = { trainingMode: 'rejection', profile: { product: '数学课', target: '家长' } }
   h.render(() => Suggestions(props))
   h.mount()
+  await new Promise(resolve => setTimeout(resolve, 700))
   await settle()
   const tree = h.render(() => Suggestions(props))
   assert.equal(requests.length, 1)
   assert.equal(requests[0].profile.product, '数学课')
   assert.ok(nodes(tree).some(node => text(node).includes('先了解目前情况。')))
+})
+
+test('grade 7 English is usable before any network response', async () => {
+  const h = harness(), calls = []
+  h.client.defaults.adapter = async config => {
+    calls.push(config.url)
+    throw new Error('offline')
+  }
+  const Page = h.load('components/business/practice/CustomerPreparation').default
+  const props = { trainingMode: 'full', starting: false, onStart: async () => {},
+    initialProfile: { grade: '7', subject: '英语', product: '英语课程', target: '家长', goal: '了解需求' } }
+  h.render(() => Page(props))
+  h.mount()
+  const tree = h.render(() => Page(props))
+  assert.match(text(tree), /七年级这学期/)
+  assert.match(text(tree), /听力、阅读还是写作/)
+  assert.equal(calls.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 600))
+  assert.equal(calls.filter(url => url.endsWith('/background/jobs')).length, 0)
 })
 
 test('AI organizing keeps SPIN and suggestion bubbles available with partial course information', async () => {

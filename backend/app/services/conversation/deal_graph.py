@@ -79,6 +79,7 @@ def _extract_prompt(state: DealGraphState) -> list[dict[str, str]]:
             "3. 数字、年级、分数、科目名保持原样，不要换算、不要补全。\n"
             "4. 家长改口时输出 revised=true，否则省略该字段。\n"
             "5. 已经收集且家长没有改口的字段不要重复输出。\n"
+            "6. 咨询某科或担心跟不上，只能说明咨询方向或顾虑，不能据此填写薄弱科目。询问试听不表示已经同意预约。\n"
             "只输出 JSON，形如："
             '{"slots":{"student_grade":{"value":"初二","evidence":"现在初二是吧"}}}'
             f"\n待抽取字段及含义：{json.dumps(schema, ensure_ascii=False)}"

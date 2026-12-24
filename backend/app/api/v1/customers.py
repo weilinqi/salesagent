@@ -107,6 +107,7 @@ class ConfirmItemRequest(BaseModel):
 
 
 class RowUpdateRequest(BaseModel):
+    expected_cells: dict[str, str] | None = None
     cells: dict[str, str] = Field(default_factory=dict)
     confirm_keys: list[str] = Field(default_factory=list)
     confirm_items: list[ConfirmItemRequest] = Field(default_factory=list, max_length=100)
@@ -811,9 +812,22 @@ async def update_customer_row(
     db: Session = Depends(get_db),
 ):
     table = _owned_table(db, table_id, current_user.id)
-    row = _owned_row(db, table_id, row_id, current_user.id)
+    changes = _validate_cells(table, payload.cells)
+    query = db.query(CustomerTableRow).filter_by(id=row_id, table_id=table_id)
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. Acquire the writer lock before reading JSON.
+        query.update({CustomerTableRow.updated_at: CustomerTableRow.updated_at}, synchronize_session=False)
+    row = query.populate_existing().with_for_update().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="客户记录不存在")
     cells = dict(row.cells or {})
-    cells.update(_validate_cells(table, payload.cells))
+    if payload.expected_cells is not None:
+        for key, value in changes.items():
+            current = cells.get(key) or ""
+            if current != payload.expected_cells.get(key) and current != value:
+                db.rollback()
+                raise HTTPException(status_code=409, detail={"column": key, "current": current})
+    cells.update(changes)
     row.cells = cells
 
     reviewed_keys = set(payload.confirm_keys)

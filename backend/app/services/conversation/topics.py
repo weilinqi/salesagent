@@ -190,6 +190,16 @@ def fallback_topics(profile: dict[str, Any]) -> list[dict[str, Any]]:
         topics[7]['question'] = '目前课后的学习安排里，哪些最有帮助？'
     elif profile.get('enrolled_course'):
         topics[7]['question'] = '已报的课里，哪些安排最有帮助？'
+    if '英语' in (profile.get('subject') or product):
+        grade = str(profile.get('grade') or '')[:12]
+        if grade in {str(n) for n in range(1, 13)}:
+            grade = '一 二 三 四 五 六 七 八 九 十 十一 十二'.split()[int(grade)-1] + '年级'
+        topics[1].update(code='custom_english_routine', label='练习安排',
+                         question=f'{grade}这学期，孩子平时怎么安排英语练习？')
+        topics[3].update(code='custom_english_example', label='具体困难',
+                         question='最近一次英语作业里，哪一道题让孩子停下来最久？')
+        topics[6]['question'] = '遇到这样的题，孩子通常要花多少时间才能继续往下做？'
+        topics[5]['question'] = '您希望孩子接下来能独立完成哪种英语任务？'
     context_role = str(profile.get('target') or '')
     if re.search(r'学生|学员|高中生|初中生|小学生', context_role) and not re.search(r'家长|父|母|爸|妈', context_role):
         topics[0].update(code='custom_study_routine', label='学习安排', question='你平时怎么安排课后的学习时间？')
@@ -215,7 +225,7 @@ async def prepare_topics(profile: dict, background: dict | None = None) -> list[
                 [{"role": "system", "content": "你是销售教练，只输出 JSON。"},
                  {"role": "user", "content": build_topic_prompt(profile, background)}],
                 model="MiniMax-M3", temperature=0.3, max_tokens=900,
-            ), timeout=18)
+            ), timeout=7)
             generated = parse_topics(raw)
     except Exception as error:
         logging.getLogger(__name__).warning("Topic generation failed: %s", type(error).__name__)

@@ -33,6 +33,37 @@ test('next question skips known facts and checked questions across sidebar secti
   assert.ok(!facts.includes('对话中已确认'))
 })
 
+test('instant guidance responds before model output and handles invalid saved advice', () => {
+  const h = harness()
+  const Sidebar = h.load('components/business/practice/PracticeSidebar').default
+  const props = {
+    collapsed: false, status: 'updating', lastSeller: '直接报名吧，保证能提高。',
+    guidance: { reply_id: '1', reply_content: '孩子英语基础能跟上吗(exhale)？', parent_facts: [], script: '' },
+    deal: { stage: 'opening', slots: ['current_score','pain_point','weak_subjects','target_goal'].map(key =>
+      ({ key, label: key, ask: '待了解？', filled: false })), gaps: [] },
+  }
+  const render = () => contents(h.render(() => Sidebar(props)))
+  const view = render()
+  assert.ok(view.includes('上一轮反馈'))
+  assert.ok(view.some(item => typeof item === 'string' && item.includes('独立做题')))
+  assert.equal(view.filter(item => item === '看问法').length, 3)
+  view.find(node => node.type === 'button' && node.props.children === '换一种说法').props.onClick()
+  assert.ok(render().some(item => typeof item === 'string' && item.includes('最近的作业')))
+  props.status = 'updated'
+  props.guidance.script = '周六xxx点来校区，免费测评。'
+  render().find(node => node.type === 'button' && node.props.children === '查看推荐原因').props.onClick()
+  assert.doesNotMatch(render().filter(item => typeof item === 'string').join(''), /xxx|exhale|免费测评/)
+})
+
+test('specialist coaching follows the customer and respects refusal', () => {
+  const { liveCoach } = harness().load('components/business/practice/liveCoach')
+  assert.match(liveCoach('price_objection', '太贵了').script, /费用/)
+  assert.match(liveCoach('follow_up', '你好').script, /上次/)
+  assert.match(liveCoach('rejection', '先不考虑').script, /犹豫/)
+  assert.match(liveCoach('full', '英语阅读难').script, /生词/)
+  assert.equal(liveCoach('price_objection', '不要再联系我').keys.length, 0)
+})
+
 function drawRadar(t, scores) {
   const h = harness()
   const Chart = h.load('components/business/practice/ScoreChart').default

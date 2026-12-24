@@ -12,6 +12,8 @@ export default function PreparationPdf({ profile, background, trainingMode, disa
   disabledReason?: string
 }) {
   const [url, setUrl] = useState('')
+  const generatedFor = useRef<Background | null>(null)
+  const cached = generatedFor.current === background ? url : ''
   const [busyAction, setBusyAction] = useState<PdfAction | null>(null)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
@@ -28,9 +30,10 @@ export default function PreparationPdf({ profile, background, trainingMode, disa
     try {
       const { data } = await axios.post<Blob>('/api/v1/practice/preparation/material.pdf',
         { profile, background: background || {}, training_mode: trainingMode },
-        { responseType: 'blob', signal: controller.signal })
+        { responseType: 'blob', signal: controller.signal, timeout: 15000 })
       if (controller.signal.aborted) return ''
       const nextUrl = URL.createObjectURL(data)
+      generatedFor.current = background
       setUrl(nextUrl)
       return nextUrl
     } catch {
@@ -42,8 +45,8 @@ export default function PreparationPdf({ profile, background, trainingMode, disa
   }
 
   async function previewPdf() {
-    if (url) {
-      window.open(url, '_blank', 'noopener,noreferrer')
+    if (cached) {
+      window.open(cached, '_blank', 'noopener,noreferrer')
       return
     }
     const previewWindow = window.open('', '_blank')
@@ -60,7 +63,7 @@ export default function PreparationPdf({ profile, background, trainingMode, disa
   }
 
   async function downloadPdf() {
-    const nextUrl = url || await createPdf('download')
+    const nextUrl = cached || await createPdf('download')
     if (!nextUrl) return
     const link = document.createElement('a')
     link.href = nextUrl
@@ -82,7 +85,7 @@ export default function PreparationPdf({ profile, background, trainingMode, disa
         title={disabled ? disabledReason : undefined}
         className="inline-flex min-w-[112px] items-center justify-center rounded-full border border-blue-300 bg-white px-4 py-2 text-center font-medium text-blue-700 shadow-sm transition hover:-translate-y-0.5 hover:border-blue-400 hover:bg-blue-50 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-blue-200/70 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:border-blue-300 disabled:hover:bg-white disabled:hover:shadow-sm"
       >
-        {busyAction === 'preview' ? '正在生成 PDF…' : url ? '预览 PDF' : '生成 PDF'}
+        {busyAction === 'preview' ? '正在生成 PDF…' : cached ? '预览 PDF' : '生成 PDF'}
       </button>
       <button
         type="button"
