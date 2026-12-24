@@ -47,12 +47,27 @@ function visiblePendingItems(row: CustomerRow, columns: CustomerColumn[]) {
 }
 
 function columnWidth(column: CustomerColumn, rows: CustomerRow[]) {
-  const label = `${column.label} ${TYPE_LABELS[column.semantic_type] || ''}`
+  const values = rows.map(row => row.cells[column.key] || '')
+  const typeLabel = `${TYPE_LABELS[column.semantic_type] || column.semantic_type || ''}${column.confidence < 0.65 ? ' · 低置信度' : ''}`
+  // Match the header's font sizes and padding, with room for the resize handle.
+  const textWidth = (value: string, fontSize: number) => Array.from(value).reduce(
+    (width, character) => width + (character.charCodeAt(0) > 0x7f ? fontSize : fontSize * 0.6), 0,
+  )
+  const headerWidth = Math.ceil(Math.max(textWidth(column.label, 14) + 36, textWidth(typeLabel, 11) + 24))
+  if (values.every(value => !value.trim())) return Math.max(80, headerWidth)
+
+  const label = `${column.label} ${typeLabel}`
   const longestLine = Math.max(
     label.length,
-    ...rows.flatMap(row => (row.cells[column.key] || '').split(/\r?\n/).map(line => line.length)),
+    ...values.flatMap(value => value.split(/\r?\n/).map(line => line.length)),
   )
   const isNarrative = column.semantic_type === 'note' || /沟通|记录|备注|说明|需求|描述|跟进/.test(column.label)
+  // Only compact short, single-line fields. Narrative columns keep their reading space.
+  const contentWidth = Math.max(...values.map(value => textWidth(value.trim(), 14)))
+  const hasMultipleLines = values.some(value => /[\r\n]/.test(value.trim()))
+  if (!isNarrative && !hasMultipleLines && contentWidth <= 112) {
+    return Math.ceil(Math.max(80, headerWidth, contentWidth + 32))
+  }
   if (column.semantic_type === 'phone') return 176
   if (column.semantic_type === 'date' || column.semantic_type === 'datetime') return 152
   if (column.semantic_type === 'amount' || column.semantic_type === 'number' || column.semantic_type === 'percentage') return 132
@@ -572,9 +587,12 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
     ]),
   ), [customColumnWidths, detail?.rows, visibleColumns])
 
+  const pendingColumnWidth = (detail?.rows || []).some(row => visiblePendingItems(row, detail?.columns || []).length > 0)
+    ? 192 : detail?.uncertain_count ? 168 : 104
+
   const dataTableWidth = useMemo(() => (
-    visibleColumns.reduce((total, column) => total + (visibleColumnWidths.get(column.key) || 160), 0) + 400
-  ), [visibleColumnWidths, visibleColumns])
+    visibleColumns.reduce((total, column) => total + (visibleColumnWidths.get(column.key) || 160), 0) + pendingColumnWidth + 96
+  ), [pendingColumnWidth, visibleColumnWidths, visibleColumns])
 
   const startColumnResize = (columnKey: string, event: ReactPointerEvent<HTMLButtonElement>) => {
     event.preventDefault()
@@ -897,13 +915,13 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                     </div>
                   )}
                   <div className="flex w-full items-stretch">
-                    <div className="shrink-0 self-stretch border-r border-gray-200 bg-white">
+                    <div className="shrink-0 self-stretch border-r border-gray-300 bg-white">
                       <table ref={utilityTableRef} className="h-full border-collapse text-left">
                         <thead className="sticky top-0 z-10 bg-gray-100">
                           <tr ref={utilityHeaderRef} className="h-16">
-                            <th className="w-[5.5rem] border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">{selectionTrainingMode ? '选择' : '回访'}</th>
+                            <th className="w-[5.5rem] border-b border-r border-gray-300 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">{selectionTrainingMode ? '选择' : '回访'}</th>
                             {isSelectionMode && (
-                              <th className="w-16 border-b border-r border-red-200 bg-red-50/80 px-2 py-3 text-center">
+                              <th className="w-16 border-b border-r border-gray-300 bg-red-50/80 px-2 py-3 text-center">
                                 <SelectionSquare
                                   selected={allPageSelected}
                                   partial={somePageSelected}
@@ -912,12 +930,12 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                                 />
                               </th>
                             )}
-                            <th title="拖动表头右侧的竖线调整列宽；拖动序号格底部的横线调整行高" className="w-14 border-b border-r border-gray-200 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">#</th>
+                            <th title="拖动表头右侧的竖线调整列宽；拖动序号格底部的横线调整行高" className="w-14 border-b border-r border-gray-300 bg-gray-100 px-2 py-3 text-center text-xs font-semibold text-gray-500">#</th>
                           </tr>
                         </thead>
                         <tbody>
                           {detail.rows.length === 0 ? (
-                            <tr><td colSpan={isSelectionMode ? 3 : 2} className="h-32 border-b border-gray-100" /></tr>
+                            <tr><td colSpan={isSelectionMode ? 3 : 2} className="h-32 border-b border-gray-300" /></tr>
                           ) : detail.rows.map(row => {
                             const selected = selectedRowIds.has(row.id)
                             return (
@@ -928,9 +946,9 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                                   else utilityRowRefs.current.delete(row.id)
                                 }}
                                 style={{ height: `${customRowHeights[row.id] || 64}px` }}
-                                className={`border-b border-gray-100 ${selected ? 'bg-red-50/70' : 'bg-white'}`}
+                                className={`border-b border-gray-300 ${selected ? 'bg-red-50/70' : 'bg-white'}`}
                               >
-                                <td className={`w-[5.5rem] border-r border-gray-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white'}`}>
+                                <td className={`w-[5.5rem] border-r border-gray-300 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white'}`}>
                                   <button
                                     type="button"
                                     onClick={() => selectionTrainingMode
@@ -941,7 +959,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                                   >{selectionTrainingMode ? '选择' : '回访'}</button>
                                 </td>
                                 {isSelectionMode && (
-                                  <td className={`w-16 border-r border-red-200 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white/80'}`}>
+                                  <td className={`w-16 border-r border-gray-300 px-2 py-2 text-center ${selected ? 'bg-red-50' : 'bg-white/80'}`}>
                                     <SelectionSquare
                                       selected={selected}
                                       label={selected ? `取消选择第 ${row.position} 条记录` : `选择第 ${row.position} 条记录`}
@@ -949,7 +967,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                                     />
                                   </td>
                                 )}
-                                <td className={`relative w-14 border-r border-gray-200 px-2 py-2 text-center text-xs text-gray-500 ${selected ? 'bg-red-50' : 'bg-white'}`}>
+                                <td className={`relative w-14 border-r border-gray-300 px-2 py-2 text-center text-xs text-gray-500 ${selected ? 'bg-red-50' : 'bg-white'}`}>
                                   {row.position}
                                   <button
                                     type="button"
@@ -967,18 +985,18 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                     </div>
 
                     <div className="min-w-0 flex-1 overflow-x-auto">
-                      <table ref={dataTableRef} style={{ width: `${dataTableWidth}px` }} className="min-w-full table-fixed border-collapse text-left">
+                      <table ref={dataTableRef} style={{ width: `${dataTableWidth}px` }} className="table-fixed border-collapse text-left">
                         <colgroup>
                           {visibleColumns.map(column => (
                             <col key={column.key} style={{ width: `${visibleColumnWidths.get(column.key) || 160}px` }} />
                           ))}
-                          <col style={{ width: '12rem' }} />
+                          <col style={{ width: `${pendingColumnWidth}px` }} />
                           <col style={{ width: '6rem' }} />
                         </colgroup>
                         <thead className="sticky top-0 z-10 bg-gray-100">
                           <tr ref={dataHeaderRef} className="h-16">
                             {visibleColumns.map(column => (
-                              <th key={column.key} className="relative border-b border-r border-gray-200 px-3 py-2 align-top">
+                              <th key={column.key} className="relative border-b border-r border-gray-300 px-3 py-2 align-top">
                                 <button type="button" onClick={() => { void handleRenameColumn(column) }} className="block w-full break-words pr-3 text-left text-sm font-semibold leading-5 text-gray-800 hover:text-primary" title="点击修改列名">
                                   {column.label}
                                 </button>
@@ -995,13 +1013,13 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                                 />
                               </th>
                             ))}
-                            <th aria-label="待确认内容" title="需要人工确认的内容" className="border-b border-r border-amber-300 bg-amber-100 px-3 py-2 text-left text-xs font-semibold text-amber-900">
+                            <th aria-label="待确认内容" title="需要人工确认的内容" className="border-b border-r border-gray-300 bg-amber-100 px-3 py-2 text-left text-xs font-semibold text-amber-900">
                               <div className="flex w-full items-center justify-between gap-4">
                                 <span className="whitespace-nowrap">待确认内容</span>
                                 {detail.uncertain_count > 0 && <button type="button" aria-label="定位待确认内容" onClick={() => setShowPendingReview(true)} className="shrink-0 rounded border border-black bg-white px-3 py-1 text-amber-950 hover:bg-amber-50">定位</button>}
                               </div>
                             </th>
-                            <th className="border-b border-gray-200 px-3 py-2 text-center text-xs font-semibold text-gray-500">操作</th>
+                            <th className="border-b border-gray-300 px-3 py-2 text-center text-xs font-semibold text-gray-500">操作</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1018,17 +1036,17 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                                   else dataRowRefs.current.delete(row.id)
                                 }}
                                 style={{ height: `${customRowHeights[row.id] || 64}px` }}
-                                className={`border-b border-gray-100 ${selected ? 'bg-red-50/70' : 'hover:bg-gray-50/60'}`}
+                                className={`border-b border-gray-300 ${selected ? 'bg-red-50/70' : 'hover:bg-gray-50/60'}`}
                               >
                                 {visibleColumns.map(column => {
                                   const uncertain = unresolved.find(item => item.column_key === column.key)
                                   return (
-                                    <td key={column.key} className="border-r border-gray-100 p-0 align-top">
+                                    <td key={column.key} className="border-r border-gray-300 p-0 align-top">
                                       <EditableCell value={row.cells[column.key] || ''} uncertain={uncertain} rowHeight={customRowHeights[row.id] || 64} onSave={(value, expected) => handleSaveCell(row, column.key, value, expected)} />
                                     </td>
                                   )
                                 })}
-                                <td className={`border-r border-amber-200 p-2 align-top ${unresolved.length > 0 ? 'bg-amber-50' : ''}`}>
+                                <td className={`border-r border-gray-300 p-2 align-top ${unresolved.length > 0 ? 'bg-amber-50' : ''}`}>
                                   {unresolved.length === 0 ? (
                                     <span className="block min-h-[2.25rem]" />
                                   ) : (
