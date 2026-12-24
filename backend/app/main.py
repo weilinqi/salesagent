@@ -333,7 +333,7 @@ async def _safe_update_spin_guidance(session_id: str, context: Optional[list[dic
             update = update_guidance(session_id, context)
         except TypeError:
             update = update_guidance(session_id)
-        guidance = await asyncio.wait_for(update, timeout=45)
+        guidance = await asyncio.wait_for(update, timeout=12)
         if not guidance:
             raise RuntimeError("empty_result")
         duration_ms = round((time.perf_counter() - started_at) * 1000)

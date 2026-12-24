@@ -179,7 +179,7 @@ const api = {
     trainingMode: NonNullable<CustomerContext['training_mode']>,
     signal: AbortSignal,
   ): Promise<PreparedTopic[]> {
-    const { data } = await axios.post(`${API_BASE}/practice/preparation/topics`, { profile, background: background || {}, training_mode: trainingMode }, { signal, timeout: 35000 })
+    const { data } = await axios.post(`${API_BASE}/practice/preparation/topics`, { profile, background: background || {}, training_mode: trainingMode }, { signal, timeout: 9500 })
     return data.topics
   },
 

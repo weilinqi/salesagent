@@ -203,6 +203,14 @@ class CustomerTableApiTests(unittest.TestCase):
         )
         self.assertEqual(updated.status_code, 200, updated.text)
         self.assertEqual(updated.json()["cells"][imported["columns"][0]["key"]], "13800000000")
+        key = imported["columns"][0]["key"]
+        conflict = self.client.patch(
+            f"/api/v1/customer-tables/{table_id}/rows/{row_id}",
+            json={"cells": {key: "13900000000"}, "expected_cells": {key: "13812345678"}},
+            headers=self.headers(self.user_id),
+        )
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        self.assertEqual(conflict.json()["detail"]["current"], "13800000000")
         self.assertTrue(updated.json()["uncertain"][0]["reviewed"])
 
         self.assertEqual(

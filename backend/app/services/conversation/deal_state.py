@@ -288,6 +288,7 @@ def slot_board(slots: dict[str, Any], template_id: str) -> list[dict[str, Any]]:
             "level": slot["level"],
             "stage": slot.get("stage", "discovery"),
             "filled": bool(value),
+            "ask": slot["ask"] if not value else "",
             "source": (slots.get(slot["key"]) or {}).get("source") if value else None,
             "value": value or None,
         })

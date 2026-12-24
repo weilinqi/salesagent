@@ -39,16 +39,21 @@ class MaterialTests(unittest.IsolatedAsyncioTestCase):
         async def run_research(*_args, **_kwargs):
             started.set()
             await release.wait()
+            _kwargs['progress'](92, '整理摘要')
+            _kwargs['on_sources']({'sources': []})
             return {'sources': [], 'insights': []}
 
         with patch('app.services.sales_material._research', new=AsyncMock(side_effect=run_research)) as work:
-            first = asyncio.create_task(research('示例学校', '数学课程'))
+            updates, previews = [], []
+            first = asyncio.create_task(research('示例学校', '数学课程', progress=lambda p, s: updates.append(p)))
             await started.wait()
-            second = asyncio.create_task(research('示例学校', '数学课程'))
+            second = asyncio.create_task(research('示例学校', '数学课程', on_sources=previews.append))
             await asyncio.sleep(0)
             release.set()
             self.assertEqual(await asyncio.gather(first, second), [{'sources': [], 'insights': []}] * 2)
         self.assertEqual(work.await_count, 1)
+        self.assertEqual(updates, [92])
+        self.assertEqual(previews, [{'sources': []}])
 
     async def test_filters_wrong_entity_grade_and_subject_but_accepts_public_media(self):
         rows = [
@@ -100,6 +105,13 @@ class MaterialTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['basic_background'])
         self.assertIn('海底捞国际控股有限公司', result['basic_background'])
         self.assertIn('不代表已核实', result['basic_background'])
+
+    def test_parent_practice_card_on_first_page(self):
+        body = MaterialRequest(profile={'product': '初二数学', 'target': '学生家长',
+                               'needs': '几何证明没有思路', 'goal': '了解学习困难'}, background={})
+        text = PdfReader(io.BytesIO(render_material(body))).pages[0].extract_text()
+        for phrase in ('对练速查', '几何证明没有思路', '孩子最近', '练完自查'):
+            self.assertIn(phrase, text)
 
     def test_pdf_shows_user_context_when_search_has_no_results(self):
         body = MaterialRequest(profile={'organization':'海底捞国际控股有限公司','product':'企业差旅管理'}, background={

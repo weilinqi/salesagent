@@ -37,6 +37,28 @@ def fallback_suggestions(body):
             {'title': '留一个下一步', 'speech': '如果我补充一份更有针对性的资料，您愿意再看看吗？'},
         ]
     product = profile.product or '这个方案'
+    if mode == 'follow_up':
+        return [
+            {'title': '承接上次沟通', 'speech': f'上次聊过{product}，这段时间有什么新情况吗？'},
+            {'title': '仍在考虑时', 'speech': '您还需要核实哪一点，才能判断是否合适？'},
+            {'title': '愿意继续时', 'speech': '我把刚才提到的问题核实好，什么时候方便再联系您？'},
+        ]
+    if '英语' in (profile.subject or product):
+        who = '孩子' if any(x in profile.target for x in ('家长', '妈妈', '爸爸', '父亲', '母亲')) else '你'
+        return [
+            {'title': '只说基础弱时', 'speech': f'最近一次英语作业，{who}在哪道题上花的时间最长？'},
+            {'title': '阅读丢分时', 'speech': '是生词多，还是单词认识却找不到答案的依据？'},
+            {'title': '背了又忘时', 'speech': f'把刚背过的词放进新句子里，{who}还能认出来吗？'},
+            {'title': '讨论下一步时', 'speech': '方便选一道最近的错题，一起看看从哪一步开始练吗？'},
+        ]
+    if profile.grade or profile.subject or any(x in profile.target for x in ('学生', '家长', '妈妈', '爸爸')):
+        who = '孩子' if any(x in profile.target for x in ('家长', '妈妈', '爸爸')) else '你'
+        return [
+            {'title': '了解学习困难', 'speech': f'选{product}时，最希望解决{who}学习中的哪个问题？'},
+            {'title': '回答比较笼统时', 'speech': f'能举个{who}最近做题或听课时卡住的例子吗？'},
+            {'title': '担心效果时', 'speech': f'如果一段时间后回头看，{who}能独立完成什么就算有进步？'},
+            {'title': '愿意继续时', 'speech': '方便选一道最近的错题，一起看看具体卡在哪一步吗？'},
+        ]
     return [
         {'title': '了解当前情况', 'speech': f'您现在对{product}最想先了解哪一方面？'},
         {'title': '确认目标', 'speech': f'您希望这次使用{product}后，最重要的变化是什么？'},
@@ -67,12 +89,14 @@ async def sales_suggestions(body):
         '返回 {"items":[{"title":"简短角度标题","speech":"一句可直接对客户说的话"}]}。最多5条，少于5条也可以，不凑数。'
         '只要标题和话术，不要分析说明。根据本次沟通身份措辞，面对学生时直接谈其学习经历，面对家长时讨论孩子的情况。'
         '紧扣具体产品及客户需求，不重复追问已知信息，不套用通用模板。'
+        '标题写明使用时机，如“家长担心跟不上时”。每句只推进一步，按客户可能的不同回应提供分支。'
+        '教培场景优先从具体学习经历追问到可观察的进步，再征求下一步意愿。不得承诺提分或虚构上海招生政策。'
         '不捏造功能、优惠、试听政策、承诺或客户事实；资料不足以确认的内容用了解需求、询问或核对表达。'
         'previous是之前展示过的角度与话术，本轮换不同角度，不只是同义改写。'
         '检索概括不是已验证的产品承诺，不以第三方介绍为依据作保证。不同条目避免重复。',
         {'previous': previous, 'profile': body.profile.model_dump(), 'background': [
             {'title': item.title, 'summary': item.summary, 'caveat': item.caveat}
-            for item in body.background.insights]}, timeout=12)
+            for item in body.background.insights]}, timeout=7)
     items, seen = [], {item['speech'] for item in previous}
     for item in data.get('items', []):
         if not isinstance(item, dict): continue

@@ -12,6 +12,7 @@ from contextvars import ContextVar
 import httpx
 
 from app.config import settings
+from app.services.minimax_http import tls_context
 from app.services.llm.minimax_fallback import (
     MiniMaxAPIError,
     check_http_response,
@@ -29,7 +30,8 @@ _BATCH_CLIENT: ContextVar[httpx.AsyncClient | None] = ContextVar('minimax_search
 @asynccontextmanager
 async def search_batch():
     """Share one connection pool across searches in a research request."""
-    async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0), trust_env=settings.MINIMAX_USE_PROXY) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0), trust_env=settings.MINIMAX_USE_PROXY,
+                                 verify=tls_context(settings.MINIMAX_USE_PROXY)) as client:
         token = _BATCH_CLIENT.set(client)
         try:
             yield
@@ -118,7 +120,8 @@ async def _search_once(query: str, num_results: int, key: str) -> list:
     try:
         client = _BATCH_CLIENT.get()
         if client is None:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0), trust_env=settings.MINIMAX_USE_PROXY) as own_client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0), trust_env=settings.MINIMAX_USE_PROXY,
+                                         verify=tls_context(settings.MINIMAX_USE_PROXY)) as own_client:
                 response = await own_client.post(
                     host + "/v1/coding_plan/search",
                     headers={"Authorization": f"Bearer {key}", "MM-API-Source": "Minimax-MCP"},

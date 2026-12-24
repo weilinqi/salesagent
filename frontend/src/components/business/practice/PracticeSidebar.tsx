@@ -10,6 +10,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 
+import { cleanSpeech, liveCoach, sellerFeedback, usableLine, type CoachMode } from './liveCoach'
 import type { DealProgress } from './DealProgressPanel'
 import type { PracticeTopic } from '../../../api/practice'
 import type { PreparationProfile } from './CustomerPreparation'
@@ -43,6 +44,9 @@ export interface PendingEvent {
 }
 
 interface Props {
+  mode?: CoachMode
+  lastSeller?: string
+  lastCustomer?: string
   deal: DealProgress | null
   guidance: PracticeGuidance | null
   /** 「资料」按钮等由页面传入，避免这里依赖知识库组件 */
@@ -91,13 +95,16 @@ function SectionToggle({
 }
 
 export default function PracticeSidebar({
-  deal, guidance, materials, status, statusError, statusDurationMs,
+  deal, guidance, materials, status, mode = 'full', lastSeller = '', lastCustomer = '',
   pendingEvent, undoAction, topics, preparation, onToggleTopic, collapsed, onToggleCollapse, className = '',
 }: Props) {
   const [openSection, setOpenSection] = useState<'topics' | 'gaps' | 'facts' | 'refs' | null>(null)
   const [showProgressDetail, setShowProgressDetail] = useState(false)
   const [showRecommendedGaps, setShowRecommendedGaps] = useState(false)
 
+  const [alternative, setAlternative] = useState<{ turn: string; line: string } | null>(null)
+  const [detail, setDetail] = useState(false)
+  const [expanded, setExpanded] = useState('')
   const closingResult = deal?.closing?.result || null
   const closingReady = Boolean(
     deal?.closing?.suggest && closingResult && CLOSE_HEADLINES[closingResult],
@@ -114,20 +121,9 @@ export default function PracticeSidebar({
   const answeredCodes = new Set(checklist.filter(topic => topic.answered).map(topic => topic.code))
   const gap = deal?.gaps.find(item => !filledCodes.has(item.key) && !answeredCodes.has(item.key))
   const nextQuestion = checklist.find(topic => !topic.answered)
-  const liveAdvice = guidance?.reply_id && guidance.script
+  const liveAdvice = guidance?.reply_id && guidance.script && /[。？！?!.]$/.test(cleanSpeech(guidance.script))
   const guidancePending = status === 'updating' && Boolean(guidance?.reply_id)
   const focus = useMemo(() => {
-    if (guidancePending) {
-      return {
-        tone: 'spin' as const,
-        title: '正在结合客户本轮回应整理下一步',
-        script: '',
-        hint: guidance?.reply_content ? '已收到客户回应，正在生成针对本轮的建议' : '等待本轮对练回应完成',
-      }
-    }
-    if (liveAdvice) {
-      return { tone: 'spin' as const, title: guidance.next_step, script: guidance.script, hint: guidance.focus }
-    }
     if (closingReady && closingResult) {
       return {
         tone: 'closing' as const,
@@ -154,7 +150,7 @@ export default function PracticeSidebar({
       script: showOpening ? guidance.script : '',
       hint: '',
     }
-  }, [closingReady, closingResult, deal?.closing?.reason, liveAdvice, guidancePending, guidance, nextQuestion, gap, checklist.length, filledCodes.size])
+  }, [closingReady, closingResult, deal?.closing?.reason, guidance, nextQuestion, gap, checklist.length, filledCodes.size])
 
   const pendingSlots = slots.filter(slot => !slot.filled)
   const institutionClient = /教培机构|培训机构|教育机构|校长|园长|机构负责人|校区负责人|机构老板|招生负责人|教务负责人|机构管理者/.test(preparation?.target || '')
@@ -174,7 +170,7 @@ export default function PracticeSidebar({
     : pendingSlots
   const requiredPendingSlots = visiblePendingSlots.filter(slot => slot.level === 'required')
   const recommendedPendingSlots = visiblePendingSlots.filter(slot => slot.level !== 'required')
-  const prioritySlotKey = institutionClient
+  const initialSlotKey = institutionClient
     ? deal?.gaps.find(item => institutionKeys.has(item.key))?.key
       || (nextQuestion && institutionKeys.has(nextQuestion.code) ? nextQuestion.code : undefined)
     : gap?.key || nextQuestion?.code
@@ -186,14 +182,41 @@ export default function PracticeSidebar({
   }, [filledFacts, guidance?.parent_facts])
   const references = guidance?.references || []
 
-  const coverage = deal?.coverage
-  const statusLabel = status === 'updating'
-    ? '正在更新…'
-    : status === 'error'
-      ? `更新失败${statusError ? `（${statusError}）` : ''}`
-      : statusDurationMs != null
-        ? `${statusDurationMs < 1000 ? `${statusDurationMs} 毫秒` : `${(statusDurationMs / 1000).toFixed(1)} 秒`}`
-        : ''
+  const coverage = mode === 'full' ? deal?.coverage : undefined
+  const reply = cleanSpeech(guidance?.reply_content || lastCustomer)
+  const role = preparation?.target || ''
+  const student = /学生|学员|初中生|高中生/.test(role) && !/家长|爸|妈|父|母|监护/.test(role)
+  const coach = liveCoach(mode, reply, student, institutionClient)
+  const stopped = !coach.keys.length
+  const turn = guidance?.reply_id || reply || 'opening'
+  const live = Boolean(reply || guidance?.reply_id || mode !== 'full')
+  const modelLine = liveAdvice && !guidancePending && !stopped ? usableLine(guidance?.script) : ''
+  const primary = live ? modelLine || coach.script : usableLine(focus.script) || coach.script
+  const alternate = primary === coach.script ? coach.alternate : coach.script
+  const showingAlternative = alternative?.turn === turn
+  const coachTitle = modelLine && usableLine(guidance?.focus) || coach.focus
+  const feedback = sellerFeedback(lastSeller)
+  const priorityKeys = coach.keys.filter(key => !filledCodes.has(key) && !answeredCodes.has(key))
+  const subject = preparation?.subject?.slice(0, 12)
+  const prompts: Record<string, string> = {
+    current_score: '最近一次测验的成绩大概是多少？',
+    target_goal: '您希望先看到哪一项具体的进步？',
+    pain_point: '目前最让您费心的是哪件事？',
+    existing_tutoring: '之前试过哪些学习方法？',
+    budget_range: '如果方便说，您希望把费用控制在什么范围内？',
+    ...(subject ? { weak_subjects: `最近做${subject}练习时，哪类题最费劲？` } : {}),
+  }
+  const candidates = [...(deal?.gaps || []), ...visiblePendingSlots].map(item => {
+    const ask = !institutionClient && prompts[item.key] || item.ask || ''
+    return { ...item, ask: student ? ask.replace(/孩子|您/g, '你') : ask }
+  }).filter(item => item.ask && !filledCodes.has(item.key) &&
+    !answeredCodes.has(item.key) && (!institutionClient || institutionKeys.has(item.key)))
+  const shortList = Array.from(new Set([...priorityKeys, ...(mode === 'full' ? (deal?.gaps || []).map(item => item.key) : [])]))
+    .map(key => candidates.find(item => item.key === key))
+    .filter(item => item && item.ask !== primary && item.ask !== alternate && usableLine(item.ask))
+    .slice(0, 3)
+  const prioritySlotKey = stopped ? undefined : shortList[0]?.key || initialSlotKey
+  const statusLabel = showingAlternative ? '另一种说法' : status === 'updating' ? '即时建议 · AI 分析中' : status === 'error' ? '即时建议' : modelLine ? 'AI 建议' : '即时建议'
 
   if (collapsed) {
     return (
@@ -214,7 +237,7 @@ export default function PracticeSidebar({
   return (
     <aside className={`flex w-80 shrink-0 flex-col gap-2 overflow-y-auto border-l border-gray-200 bg-gray-50 p-3 ${className}`}>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-gray-500">实时指导</p>
+        <p className="text-xs font-medium text-gray-500">实时销售教练</p>
         <div className="flex items-center gap-1">
           {materials}
           <button
@@ -263,47 +286,44 @@ export default function PracticeSidebar({
         </section>
       )}
 
-      {/* ① 焦点卡：只有一张 */}
-      <section className={`rounded-xl border p-3 ${
-        focus.tone === 'closing'
-          ? (CLOSE_TONES[closingResult || ''] || 'border-gray-200 bg-gray-50 text-gray-700')
-          : 'border-blue-200 bg-white'
-      }`}>
-        <div className="flex items-center justify-between">
-          <p className={`text-[10px] font-semibold ${focus.tone === 'closing' ? '' : 'text-blue-600'}`}>
-            ⭐ 这一句说什么
-          </p>
-          {statusLabel && (
-            <span className={`text-[10px] ${status === 'error' ? 'text-amber-600' : 'text-gray-400'}`}>
-              {statusLabel}
-            </span>
-          )}
+      <section className={`rounded-xl border p-3 ${closingReady ? CLOSE_TONES[closingResult || ''] : 'border-blue-200 bg-white'}`}>
+        <div className="flex items-center justify-between gap-2">
+          <strong className="text-xs text-blue-700">{closingReady ? '本轮收尾' : '下一句建议'}</strong>
+          {!closingReady && <span className="text-[10px] text-gray-500">{statusLabel}</span>}
         </div>
-        <p className="mt-1.5 text-sm font-medium leading-snug text-gray-900">{focus.title}</p>
-        {guidance?.reply_id && guidance.reply_content && (
-          <p className="mt-1.5 text-[10px] leading-snug text-gray-500">
-            客户刚才说：{guidance.reply_content}
-          </p>
-        )}
-        {focus.script && (
-          <p className="mt-2 rounded-lg bg-blue-50 px-2 py-1.5 text-[12px] leading-snug text-blue-900">
-            “{focus.script}”
-          </p>
-        )}
-        {focus.hint && (
-          <p className="mt-1.5 text-[10px] leading-snug text-gray-500">{focus.hint}</p>
-        )}
-        {guidance?.reminder && focus.tone !== 'closing' && (
-          <p className="mt-1.5 text-[10px] leading-snug text-amber-600">⚠ {guidance.reminder}</p>
-        )}
-        {deal?.trial_agreed && !closingReady && (
-          <p className="mt-2 rounded-md bg-blue-50 px-2 py-1 text-[10px] leading-snug text-blue-700">
-            已约试听 · 继续推动报名
-          </p>
-        )}
+        <h3 className="mt-2 text-sm font-semibold text-gray-900">{closingReady || !live ? focus.title : coachTitle}</h3>
+        {!closingReady && <>
+          <p className="mt-2 rounded-lg bg-blue-50 p-3 text-sm leading-6 text-blue-950">{showingAlternative ? alternative.line : primary}</p>
+          {reply && <p className="mt-2 text-xs text-gray-600">意向线索 · {stopped ? '希望结束沟通' : deal?.trial_agreed ? '已约试听' : /不考虑|再考虑|暂时不/.test(reply) ? '暂缓决定' : /试听|试课/.test(reply) ? '提到试听，待确认' : '尚未明确'}</p>}
+          <div className="mt-2 flex justify-between text-xs text-blue-700">
+            <button type="button" onClick={() => setAlternative(showingAlternative ? null : { turn, line: alternate })}>{showingAlternative ? '返回原句' : '换一种说法'}</button>
+            <button type="button" aria-expanded={detail} onClick={() => setDetail(!detail)}>{detail ? '精简指导' : '查看推荐原因'}</button>
+          </div>
+        </>}
+        {closingReady && <p className="mt-2 text-xs">{cleanSpeech(focus.hint)}</p>}
+        {detail && !closingReady && <div className="mt-3 space-y-2 border-t pt-2 text-xs leading-5 text-gray-600">
+          {reply && <p>客户原话 · {reply}</p>}
+          <p>推荐原因 · {live ? coach.reason : usableLine(focus.hint) || coach.reason}</p>
+          {modelLine && usableLine(guidance?.next_step) && <p>下一步 · {usableLine(guidance?.next_step)}</p>}
+        </div>}
+        {!closingReady && (coach.caution || (modelLine && usableLine(guidance?.reminder))) &&
+          <p className="mt-2 text-xs leading-5 text-amber-800">{coach.caution || usableLine(guidance?.reminder)}</p>}
       </section>
+      {feedback && <section className="rounded-xl border border-amber-100 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+        <strong>上一轮反馈</strong><p>{feedback}</p>
+      </section>}
+      {!closingReady && !stopped && shortList.length > 0 && <section className="rounded-xl border bg-white p-3">
+        <h3 className="mb-1 text-xs font-semibold text-gray-700">接下来可以了解</h3>
+        {shortList.map(item => item && <div key={item.key} className="border-t py-1.5 text-xs">
+          <button type="button" className="flex w-full justify-between text-left text-blue-700"
+            aria-expanded={expanded === item.key} onClick={() => setExpanded(expanded === item.key ? '' : item.key)}>
+            {institutionClient ? institutionLabels[item.key] : item.label}<span>{expanded === item.key ? '收起' : '看问法'}</span>
+          </button>
+          {expanded === item.key && <p className="pt-2 leading-5">{usableLine(item.ask)}</p>}
+        </div>)}
+      </section>}
 
-      {/* ② 进度：一行 */}
+      {mode === 'full' && (
       <section className="rounded-xl border border-gray-200 bg-white px-2.5 py-2">
         <button
           type="button"
@@ -324,7 +344,7 @@ export default function PracticeSidebar({
           </span>
           <span className="min-w-0 flex-1 truncate text-[11px] text-gray-700">
             {stageLabel}
-            {coverage && ` · 必问 ${coverage.required_filled}/${coverage.required_total}`}
+            {coverage && ` · 已了解 ${coverage.required_filled}/${coverage.required_total}`}
           </span>
           <span className="shrink-0 text-[10px] text-gray-400">{showProgressDetail ? '收起 ▴' : '展开 ▾'}</span>
         </button>
@@ -354,7 +374,7 @@ export default function PracticeSidebar({
                   />
                 </div>
                 <p className="text-[10px] text-gray-400">
-                  覆盖率 {coverage.percent}% · 加分项 {coverage.recommended_filled}/{coverage.recommended_total}
+                  覆盖率 {coverage.percent}% · 补充信息 {coverage.recommended_filled}/{coverage.recommended_total}
                 </p>
               </>
             )}
@@ -362,7 +382,7 @@ export default function PracticeSidebar({
         )}
       </section>
 
-      {/* ③ 折叠区：备查 */}
+      )}
       <div className="space-y-1.5">
         {checklist.length > 0 && (
           <>
@@ -402,7 +422,7 @@ export default function PracticeSidebar({
                           {topic.question}
                         </span>
                         {topic.priority === 'must' && !topic.answered && (
-                          <span className="text-[10px] text-rose-500">必问</span>
+                          <span className="text-[10px] text-blue-600">重点</span>
                         )}
                       </span>
                     </span>
@@ -415,7 +435,7 @@ export default function PracticeSidebar({
 
         <SectionToggle
           open={openSection === 'gaps'}
-          label={`${institutionClient ? '机构待确认信息' : '待确认的客户信息'}（还差 ${visiblePendingSlots.length} 项）`}
+          label={`${institutionClient ? '机构待确认信息' : '待确认的客户信息'}（按需查看）`}
           onClick={() => setOpenSection(openSection === 'gaps' ? null : 'gaps')}
         />
         {openSection === 'gaps' && (
@@ -446,7 +466,7 @@ export default function PracticeSidebar({
             {visiblePendingSlots.length === 0 && <p className="text-[11px] text-gray-400">当前没有待确认的字段</p>}
             {requiredPendingSlots.length > 0 && (
               <section>
-                <p className="px-2 pb-1 text-[10px] font-medium text-gray-500">必问 · {requiredPendingSlots.length}</p>
+                <p className="px-2 pb-1 text-[10px] font-medium text-gray-500">基础信息 · {requiredPendingSlots.length}</p>
                 <div className="divide-y divide-gray-100">
                   {requiredPendingSlots.map(slot => {
                     const answered = answeredCodes.has(slot.key)
@@ -471,7 +491,7 @@ export default function PracticeSidebar({
                   onClick={() => setShowRecommendedGaps(value => !value)}
                   className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[10px] font-medium text-gray-500 hover:bg-gray-50"
                 >
-                  <span>加分项 · {recommendedPendingSlots.length}</span>
+                  <span>补充信息 · {recommendedPendingSlots.length}</span>
                   <span className="text-gray-400">{showRecommendedGaps ? '收起 ▴' : '展开 ▾'}</span>
                 </button>
                 {showRecommendedGaps && (

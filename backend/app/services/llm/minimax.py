@@ -6,6 +6,7 @@ import base64
 import json
 from typing import Optional, AsyncIterator
 import httpx
+from app.services.minimax_http import tls_context
 from copy import copy
 from .minimax_fallback import (
     MiniMaxAPIError, ReplayableAudio, backup_for, check_http_response,
@@ -833,7 +834,8 @@ class MiniMaxService:
         if tools:
             payload["tools"] = tools
 
-        async with httpx.AsyncClient(timeout=120.0, trust_env=self.use_proxy) as client:
+        async with httpx.AsyncClient(timeout=120.0, trust_env=self.use_proxy,
+                                     verify=tls_context(self.use_proxy)) as client:
             response = await client.post(
                 url,
                 headers={

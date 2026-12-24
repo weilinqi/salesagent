@@ -6,6 +6,7 @@
  */
 
 export interface DealSlot {
+  ask?: string
   key: string
   label: string
   level: 'required' | 'recommended' | string

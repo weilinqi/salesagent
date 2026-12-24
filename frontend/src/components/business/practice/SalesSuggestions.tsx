@@ -39,6 +39,19 @@ function localSuggestions(trainingMode: 'full' | 'rejection' | 'price_objection'
     ]
   }
   const product = profile.product || '这个方案'
+  const who = /家长|妈妈|爸爸|父亲|母亲/.test(profile.target) ? '孩子' : '你'
+  if (/英语/.test(profile.subject || product)) return [
+    { title: '只说英语基础弱时', speech: `最近一次英语作业，${who}在哪道题上花的时间最长？` },
+    { title: '提到阅读丢分时', speech: '读那篇文章时，是生词多，还是单词认识却找不到答案的依据？' },
+    { title: '担心背了又忘时', speech: `把刚背过的词放进新句子里，${who}还能认出来吗？` },
+    { title: '想知道怎么补时', speech: '方便挑一道最近的错题，一起看看从哪一步开始练吗？' },
+  ]
+  if (profile.grade || profile.subject) return [
+    { title: '希望提高成绩时', speech: `最近一次做${profile.subject || product}作业，${who}在哪一步需要帮助？` },
+    { title: '提到听懂却不会做时', speech: '换一道类似的题，最难的是想起方法，还是把过程写出来？' },
+    { title: '担心时间不够时', speech: `一周里，${who}哪段时间练习最不容易影响休息？` },
+    { title: '讨论下一步时', speech: '我们先选一道有代表性的题，把卡住的步骤找出来，可以吗？' },
+  ]
   return [
     { title: '了解当前情况', speech: `您现在对${product}最想先了解哪一方面？` },
     { title: '确认目标', speech: `您希望这次使用${product}后，最重要的变化是什么？` },
@@ -56,20 +69,33 @@ export default function SalesSuggestions({ profile, background, onItems, trainin
   reportItems.current = onItems
   useEffect(() => { reportItems.current?.(items.map(item => item.speech)) }, [items])
   const history = useRef<SuggestionItem[]>([])
-  const payload = JSON.stringify({ training_mode: trainingMode, profile, background: background || {} })
+  const payload = JSON.stringify({ training_mode: trainingMode, profile })
   useEffect(() => {
     const controller = new AbortController()
     setBusy(true); setError('')
-    axios.post('/api/v1/practice/preparation/suggestions', { ...JSON.parse(payload), previous: history.current }, { signal: controller.signal, timeout: 30000 })
-      .then(({ data }) => { if (!Array.isArray(data.items) || !data.items.length || data.items.some((item: { title?: unknown; speech?: unknown }) => !item || typeof item.title !== 'string' || typeof item.speech !== 'string')) throw new Error('Invalid suggestions'); if (!controller.signal.aborted) { const next = data.items.slice(0, 5); setItems(next); history.current = [...history.current, ...next].slice(-30); if (data.fallback) setError('AI 生成较慢，已先展示本地可用角度。可点击“更多角度”继续生成。') } })
-      .catch(err => {
+    const timer = setTimeout(async () => {
+      try {
+        const { data } = await axios.post('/api/v1/practice/preparation/suggestions',
+          { ...JSON.parse(payload), background: background || {}, previous: history.current },
+          { signal: controller.signal, timeout: 9500 })
         if (controller.signal.aborted) return
-        const status = axios.isAxiosError(err) ? err.response?.status : undefined
-        setItems(localSuggestions(trainingMode, profile))
-        setError(status === 404 ? '后端尚未加载话术接口，已先展示本地角度；重启后端后可继续生成。' : status === 401 ? '登录已过期，已先展示本地角度；请重新登录。' : axios.isAxiosError(err) && err.code === 'ECONNABORTED' ? '话术生成超时，已先展示本地可用角度。可点击“更多角度”重试。' : '话术建议暂未生成，已先展示本地可用角度。')
-      })
-      .finally(() => { if (!controller.signal.aborted) setBusy(false) })
-    return () => controller.abort()
+        if (data.fallback || !Array.isArray(data.items) || !data.items.length ||
+          data.items.some((item: SuggestionItem) => !item || typeof item.title !== 'string' || typeof item.speech !== 'string')) {
+          setError('暂未生成新话术，可继续使用下方示例。')
+          return
+        }
+        const next = data.items.slice(0, 5)
+        setItems(next)
+        history.current = [...history.current, ...next].slice(-30)
+      } catch (err) {
+        if (controller.signal.aborted) return
+        setError(axios.isAxiosError(err) && err.response?.status === 401
+          ? '登录已过期，请重新登录。' : 'AI 暂时不可用，可继续使用下方示例。')
+      } finally {
+        if (!controller.signal.aborted) setBusy(false)
+      }
+    }, attempt === 1 ? 650 : 0)
+    return () => { clearTimeout(timer); controller.abort() }
   }, [payload, attempt])
   return <section aria-label="场景参考话术" className="space-y-3 pt-4">
     <h3 className="font-medium text-gray-900">这个场景，可以怎么聊</h3>

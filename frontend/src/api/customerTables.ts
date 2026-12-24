@@ -56,6 +56,7 @@ export interface CustomerTableImportResult extends CustomerTableDetail {
 }
 export interface RowUpdatePayload {
   cells?: Record<string, string>
+  expected_cells?: Record<string, string>
   confirm_keys?: string[]
   confirm_items?: Pick<UncertainItem, 'column_key' | 'label' | 'value'>[]
   confirm_all?: boolean

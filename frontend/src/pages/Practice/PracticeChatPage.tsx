@@ -779,7 +779,7 @@ const PracticeChatPage = () => {
             </svg>
           </button>
           <div>
-            <h1 className="font-semibold text-gray-900">{selectedScenario?.name || '对练中'}</h1>
+            <h1 className="font-semibold text-gray-900">{preparation?.product || selectedScenario?.name || '对练中'}</h1>
             <p className="text-xs text-gray-500">
               {currentSession?.status === 'completed' ? '历史对话 · 已结束' : isConnected ? (
                 <span className="flex items-center gap-1">
@@ -881,6 +881,9 @@ const PracticeChatPage = () => {
         <PracticeSidebar
           key={currentSession?.id}
           deal={dealProgress}
+          mode={currentSession?.training_mode}
+          lastSeller={[...messages_].reverse().find(message => message.type === 'user')?.content}
+          lastCustomer={[...messages_].reverse().find(message => message.type === 'ai')?.content}
           preparation={currentSession?.customer_context?.preparation}
           guidance={spinGuidance || (currentSession?.training_mode === 'price_objection' ? INITIAL_PRICE_OBJECTION_GUIDANCE : INITIAL_SPIN_GUIDANCE)}
           materials={(

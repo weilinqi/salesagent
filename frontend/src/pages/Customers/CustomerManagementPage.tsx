@@ -63,7 +63,7 @@ function columnWidth(column: CustomerColumn, rows: CustomerRow[]) {
 interface EditableCellProps {
   value: string
   uncertain?: UncertainItem
-  onSave: (value: string) => Promise<void>
+  onSave: (value: string, expected: string) => Promise<void>
   rowHeight?: number
 }
 
@@ -71,18 +71,27 @@ function EditableCell({ value, uncertain, onSave, rowHeight }: EditableCellProps
   const [draft, setDraft] = useState(value)
   const [saving, setSaving] = useState(false)
   const original = useRef(value)
+  const discard = useRef(false)
 
   useEffect(() => {
-    setDraft(value)
-    original.current = value
+    if (draft === original.current) {
+      setDraft(value)
+      original.current = value
+    }
   }, [value])
 
   const commit = async () => {
+    if (discard.current) {
+      discard.current = false
+      return
+    }
     if (draft === original.current || saving) return
     setSaving(true)
     try {
-      await onSave(draft)
+      await onSave(draft, original.current)
       original.current = draft
+    } catch {
+      // Parent shows the error. Keep the draft for retry.
     } finally {
       setSaving(false)
     }
@@ -90,13 +99,16 @@ function EditableCell({ value, uncertain, onSave, rowHeight }: EditableCellProps
 
   return (
     <textarea
+      readOnly={saving}
       value={draft}
       onChange={event => setDraft(event.target.value)}
       onBlur={() => { void commit() }}
       onKeyDown={event => {
         if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.currentTarget.blur()
         if (event.key === 'Escape') {
-          setDraft(original.current)
+          discard.current = true
+          original.current = value
+          setDraft(value)
           event.currentTarget.blur()
         }
       }}
@@ -311,13 +323,22 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
     }
   }
 
-  const handleSaveCell = async (row: CustomerRow, columnKey: string, value: string) => {
+  const handleSaveCell = async (row: CustomerRow, columnKey: string, value: string, expected: string): Promise<void> => {
     if (!selectedId) return
     try {
-      const updated = await customerTableApi.updateRow(selectedId, row.id, { cells: { [columnKey]: value } })
+      const updated = await customerTableApi.updateRow(selectedId, row.id, { cells: { [columnKey]: value }, expected_cells: { [columnKey]: expected } })
+      setError('')
       updateRowInState(updated)
     } catch (requestError: any) {
-      setError(requestError?.response?.data?.detail || requestError?.message || '保存单元格失败')
+      const latest = requestError?.response?.data?.detail?.current
+      if (requestError?.response?.status === 409 && typeof latest === 'string') {
+        if (window.confirm(`同事已修改此格。\n最新内容：${latest || '（空）'}\n你的修改：${value || '（空）'}\n确定用你的修改覆盖？取消将保留未保存的草稿。`)) {
+          return handleSaveCell(row, columnKey, value, latest)
+        }
+        setError('此格未保存。请核对最新内容后再编辑，或刷新页面放弃草稿。')
+      } else {
+        setError(requestError?.message || '保存单元格失败')
+      }
       throw requestError
     }
   }
@@ -1003,7 +1024,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                                   const uncertain = unresolved.find(item => item.column_key === column.key)
                                   return (
                                     <td key={column.key} className="border-r border-gray-100 p-0 align-top">
-                                      <EditableCell value={row.cells[column.key] || ''} uncertain={uncertain} rowHeight={customRowHeights[row.id] || 64} onSave={value => handleSaveCell(row, column.key, value)} />
+                                      <EditableCell value={row.cells[column.key] || ''} uncertain={uncertain} rowHeight={customRowHeights[row.id] || 64} onSave={(value, expected) => handleSaveCell(row, column.key, value, expected)} />
                                     </td>
                                   )
                                 })}

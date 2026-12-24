@@ -38,6 +38,8 @@ def opening(persona=None):
             return f'{brand_a}在{aspect}上比{brand_b}高，我对多出来的费用有顾虑。'
         return f'关于{str(product)[:60] or "这项服务"}，价格方面我还是有些顾虑，想先了解它值不值。'
     if product:
+        if any(word in str(persona.get('title', '')) for word in ('家长', '妈妈', '爸爸')):
+            return f'你好，想了解一下{str(product)[:60]}，怎么判断孩子现在的基础能不能跟上？'
         return f'你好，想了解一下{str(product)[:80]}，是否适合我的情况？'
     if audience(persona) == 'professional':
         return '你好，请介绍一下产品的适用场景和主要特点。'
@@ -127,7 +129,7 @@ async def generate_customer_opening(persona, chat):
         {'role':'user', 'content': '根据已确认的资料开始交流。'},
     ]
     try:
-        raw = await asyncio.wait_for(chat(messages=messages, temperature=0.6, max_tokens=512), timeout=8)
+        raw = await asyncio.wait_for(chat(messages=messages, temperature=0.6, max_tokens=512), timeout=2)
         if isinstance(raw, str):
             text = re.sub(r'<think>.*?</think>', '', raw, flags=re.S).strip()
             seller_opening = re.search(r'(?:妈妈|爸爸|家长|客户)(?:您|你)?好|(?:我|我们|这次|本次).{0,12}(?:想回访|来回访|想跟进一下|主要想看看)|我是.{0,15}(?:销售|课程顾问|接待人)', text)

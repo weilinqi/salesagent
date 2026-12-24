@@ -14,6 +14,7 @@ from app.services.research_digest import identify_roles, make_plans, summarize, 
 from app.services.school_context import is_school, school_search_name, school_result_matches, resolve_school_name, school_official_url, school_registry_entry, _stage
 
 _RESEARCH_IN_FLIGHT: dict[tuple, asyncio.Task[dict]] = {}
+_RESEARCH_LISTENERS: dict[tuple, dict] = {}
 
 class MaterialSource(BaseModel):
     title: str = Field(max_length=300)
@@ -218,39 +219,54 @@ def queries(organization, product, needs, target):
     return plans
 
 async def research(organization='', product='', needs='', target='', training_mode='full',
-                   price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect='', school='', *, admissions=False, progress=None, school_context=''):
-    if progress is not None:
-        async with search_batch():
-            return await _research(organization, product, needs, target, training_mode,
-                                   price_brand_a, price_brand_b, price_brand_c, price_comparison_aspect,
-                                   school, admissions=admissions, progress=progress, school_context=school_context)
+                   price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect='', school='', *, admissions=False, progress=None, school_context='', on_sources=None):
     key = (asyncio.get_running_loop(), organization, product, needs, target, training_mode,
            price_brand_a, price_brand_b, price_brand_c, price_comparison_aspect, school, admissions, school_context)
     task = _RESEARCH_IN_FLIGHT.get(key)
+    listeners = _RESEARCH_LISTENERS.setdefault(key, {})
+    token = object()
+    listeners[token] = (progress, on_sources)
     if task is None:
+        def broadcast(index, *args):
+            for pair in list(listeners.values()):
+                if pair[index]:
+                    pair[index](*args)
+
         async def run():
             # School verification, searches, overview and LLM synthesis share connections.
             async with search_batch():
                 return await _research(organization, product, needs, target, training_mode,
                                        price_brand_a, price_brand_b, price_brand_c, price_comparison_aspect,
-                                       school, admissions=admissions, school_context=school_context)
+                                       school, admissions=admissions, school_context=school_context,
+                                       progress=lambda *args: broadcast(0, *args),
+                                       on_sources=lambda preview: broadcast(1, preview))
 
         task = asyncio.create_task(run())
         _RESEARCH_IN_FLIGHT[key] = task
 
         def finish(completed: asyncio.Task[dict]) -> None:
-            _RESEARCH_IN_FLIGHT.pop(key, None)
+            if _RESEARCH_IN_FLIGHT.get(key) is completed:
+                _RESEARCH_IN_FLIGHT.pop(key, None)
+                _RESEARCH_LISTENERS.pop(key, None)
             try:
                 completed.exception()
             except asyncio.CancelledError:
                 pass
 
         task.add_done_callback(finish)
-    return await asyncio.shield(task)
+    try:
+        # Each caller attaches its own search key to the result.
+        return dict(await asyncio.shield(task))
+    finally:
+        listeners.pop(token, None)
+        if not listeners and not task.done():
+            _RESEARCH_IN_FLIGHT.pop(key, None)
+            _RESEARCH_LISTENERS.pop(key, None)
+            task.cancel()
 
 
 async def _research(organization='', product='', needs='', target='', training_mode='full',
-                    price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect='', school='', *, admissions=False, progress=None, school_context=''):
+                    price_brand_a='', price_brand_b='', price_brand_c='', price_comparison_aspect='', school='', *, admissions=False, progress=None, school_context='', on_sources=None):
     def report(percent, stage):
         if progress is not None:
             progress(percent, stage)
@@ -479,6 +495,13 @@ async def _research(organization='', product='', needs='', target='', training_m
     else:
         report(92, '正在使用大模型概括资料')
         verified_sources = [source for source in sources if source['topic'] != '待核实学校线索']
+        if verified_sources and on_sources:
+            on_sources(dict(organization=resolved_school or organization, overview=overview,
+                            sources=verified_sources[:12], digest_version=1,
+                            insights=[dict(title='已找到的公开来源', summary='可先打开原文，核对适用年级和课程范围。',
+                                           sources=verified_sources[:4])],
+                            checked_at=datetime.now(timezone.utc).isoformat(),
+                            notice='公开来源仅供参考，请以原文为准。'))
         insights = await summarize(roles, verified_sources[:12])
         if verified_sources and not insights:
             insights = [dict(title='可直接查阅的公开资料',
@@ -520,6 +543,23 @@ def render_material(body: MaterialRequest):
     def para(text): return Paragraph(escape(str(text)).replace('\n','<br/>'), style)
     if body.background.checked_at:
         story.append(para('公开资料查询时间：' + body.background.checked_at))
+    from app.services.sales_suggestions import fallback_suggestions
+    p = body.profile
+    story.append(Paragraph('对练速查', heading))
+    story.append(para(f'{p.product} ｜ {p.target} ｜ 目标：{p.goal}'))
+    cue = {'price_objection': p.price_concern, 'follow_up': p.current_progress or p.history_summary,
+           'rejection': p.preferences}.get(body.training_mode, p.needs or p.preferences)
+    if cue:
+        story.append(para('已知线索：' + cue[:100] + ('…' if len(cue) > 100 else '')))
+    focus = {
+        'price_objection': '能复述客户的比较标准，并指出哪项费用还需要核实。',
+        'rejection': '先征求继续沟通的许可。对方明确拒绝时礼貌结束，不再追问。',
+        'follow_up': '确认上次沟通后的一项变化，并确认是否需要再次联系。',
+    }.get(body.training_mode, '请客户举一个具体例子，复述需求并请对方确认，再讨论下一步。')
+    story.append(para('练完自查：' + focus))
+    story.append(para('根据对方回应选一句，等对方说完再追问。'))
+    for item in fallback_suggestions(body):
+        story.append(para(f"【{item['title']}】{item['speech']}"))
     story.append(Paragraph('一、用户确认的信息', heading))
     profile_values = body.profile.model_dump()
     display_labels = dict(LABELS)
