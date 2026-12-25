@@ -3,6 +3,7 @@
 Search credentials are tried in configured priority order. Provider payloads and
 credentials are never returned in user-facing errors.
 """
+import hashlib
 import logging
 import asyncio
 import time
@@ -23,6 +24,19 @@ logger = logging.getLogger(__name__)
 
 _SEARCH_CACHE: dict[tuple[str, int], tuple[float, list]] = {}
 _SEARCH_CACHE_TTL = 600
+# Keep only fingerprints in the quota cooldown map. Retry after five minutes
+# so a replenished account becomes available without a service restart.
+_QUOTA_COOLDOWNS: dict[str, float] = {}
+_QUOTA_COOLDOWN_SECONDS = 300
+
+
+def _key_fingerprint(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _quota_paused(key):
+    return _QUOTA_COOLDOWNS.get(_key_fingerprint(key), 0) > time.monotonic()
+
 _IN_FLIGHT: dict[tuple[asyncio.AbstractEventLoop, int, str, int], asyncio.Task[list]] = {}
 _BATCH_CLIENT: ContextVar[httpx.AsyncClient | None] = ContextVar('minimax_search_client', default=None)
 
@@ -88,6 +102,9 @@ async def search_via_mcp(query: str, num_results: int = 5) -> list:
 
 async def _search_minimax_keys(query: str, num_results: int, keys: list[str]) -> list:
     deadline = asyncio.get_running_loop().time() + 12
+    keys = [key for key in keys if not _quota_paused(key)]
+    if not keys:
+        raise SearchUnavailable("搜索账户额度暂不可用，请稍后重新检索。")
     for index, key in enumerate(keys):
         try:
             remaining = deadline - asyncio.get_running_loop().time()
@@ -163,6 +180,8 @@ async def _search_once(query: str, num_results: int, key: str) -> list:
     except MiniMaxAPIError as exc:
         if exc.code == 2038:
             raise SearchUnavailable("MiniMax 搜索需要先在开放平台完成实名认证。") from None
+        if exc.code == 2067:
+            _QUOTA_COOLDOWNS[_key_fingerprint(key)] = time.monotonic() + _QUOTA_COOLDOWN_SECONDS
         if credential_error(exc) or exc.http_status == 403:
             raise credential_failure(
                 "MiniMax 搜索密钥无效、额度或频率受限。请配置有 Web Search 权限的 MiniMax Token/Coding Plan 密钥，并确认密钥地区与搜索地址一致。"

@@ -84,7 +84,7 @@ export default function PendingReviewTable({ tableId, onClose, onChanged }: {
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
         <button type="button" disabled={disabled || !data?.total} onClick={() => { void confirm() }} className="rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50">{busy ? '正在确认…' : '批量确认全部待确认内容'}</button>
-        <button type="button" disabled={busy} onClick={onClose} className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 disabled:opacity-50">返回原表</button>
+        <button type="button" disabled={busy} data-guide="return" onClick={onClose} className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 disabled:opacity-50">返回原表</button>
       </div>
     </header>
     {error && <div role="alert" className="flex items-center justify-between gap-3 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"><span>{error}</span><button type="button" disabled={disabled} onClick={() => { void load(page, true) }} className="shrink-0 font-semibold underline">重新加载</button></div>}
@@ -110,7 +110,7 @@ export default function PendingReviewTable({ tableId, onClose, onChanged }: {
             <td className="sticky right-0 z-10 border-l border-amber-200 bg-amber-50 p-2 align-top">
               <div className="w-[300px] space-y-2">
                 {row.uncertain.filter(item => !item.reviewed).map((item, index) => <div key={`${item.column_key}:${index}`} className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-amber-950">
-                  <div className="flex items-start justify-between gap-3"><span className="min-w-0 break-words font-semibold">{item.label}</span><button type="button" disabled={disabled} aria-label={`确认原序号${row.position}的${item.label}`} onClick={() => { void confirm(row, item) }} className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium disabled:opacity-50">确认</button></div>
+                  <div className="flex items-start justify-between gap-3"><span className="min-w-0 break-words font-semibold">{item.label}</span><button type="button" disabled={disabled} data-guide="pending" aria-label={`确认原序号${row.position}的${item.label}`} onClick={() => { void confirm(row, item) }} className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium disabled:opacity-50">确认</button></div>
                   <p className="mt-1 whitespace-pre-wrap break-words leading-6">{item.value}</p>
                   <p className="mt-1 break-words text-xs text-amber-800">{item.reason}</p>
                 </div>)}

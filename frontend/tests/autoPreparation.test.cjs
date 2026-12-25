@@ -151,7 +151,7 @@ test('suggestion bubbles request AI output on mount', async () => {
   assert.ok(nodes(tree).some(node => text(node).includes('先了解目前情况。')))
 })
 
-test('grade 7 English is usable before any network response', async () => {
+test('grade 7 English is usable immediately and triggers regional research after debounce', async () => {
   const h = harness(), calls = []
   h.client.defaults.adapter = async config => {
     calls.push(config.url)
@@ -167,7 +167,7 @@ test('grade 7 English is usable before any network response', async () => {
   assert.match(text(tree), /听力、阅读还是写作/)
   assert.equal(calls.length, 0)
   await new Promise(resolve => setTimeout(resolve, 600))
-  assert.equal(calls.filter(url => url.endsWith('/background/jobs')).length, 0)
+  assert.equal(calls.filter(url => url.endsWith('/background/jobs')).length, 1)
 })
 
 test('AI organizing keeps SPIN and suggestion bubbles available with partial course information', async () => {
@@ -201,4 +201,46 @@ test('AI organizing keeps SPIN and suggestion bubbles available with partial cou
   tree = h.render(() => Page(props))
   assert.equal(topics.length, 1)
   assert.ok(nodes(tree).some(node => text(node).includes('目前最关注什么？')))
+})
+
+test('school evidence is separate from the area and missing results differ from failures', () => {
+  const { EducationResults } = harness().load('components/business/practice/CustomerPreparation')
+  const tree = EducationResults({ background: { education_scope: '默认参考上海市宝山区', education_sections: [
+    { title: '历年考试试卷', scope: '宝山区（区域参考）', status: 'found',
+      source: { title: '期末卷', summary: '八年级英语', url: 'https://example.org/paper', date: '2025' } },
+    { title: '学校考情', status: 'empty' }, { title: '招生政策', status: 'failed' },
+  ] } })
+  assert.match(text(tree), /区域参考/)
+  assert.match(text(tree), /暂无可靠公开资料 · 学校考情/)
+  assert.match(text(tree), /检索未完成 · 招生政策/)
+  assert.equal(nodes(tree).find(n => n.type === 'a').props.href, 'https://example.org/paper')
+})
+
+test('location without a school triggers public search and allows retry', async () => {
+  const h = harness(), searches = []
+  h.client.defaults.adapter = async config => {
+    if (config.url.endsWith('/background/jobs')) {
+      searches.push(JSON.parse(config.data))
+      return reply(config, { job_id: 'area', progress: 0 })
+    }
+    if (config.url.endsWith('/jobs/area')) return reply(config, {
+      status: 'completed', progress: 100, result: { organization: '', sources: [] },
+    })
+    throw new Error(config.url)
+  }
+  const Page = h.load('components/business/practice/CustomerPreparation').default
+  const props = { initialProfile: { needs: '住在淞滨路附近', customer_name: '王女士' }, onStart() {} }
+  const render = () => h.render(() => Page(props))
+  render()
+  h.mount()
+  await new Promise(resolve => setTimeout(resolve, 500))
+  await settle()
+  assert.equal(searches[0].school, '')
+  assert.match(searches[0].context, /淞滨路/)
+  assert.doesNotMatch(JSON.stringify(searches), /王女士/)
+  nodes(render()).find(n => n.type === 'button' && text(n) === '重新检索').props.onClick()
+  render()
+  h.mount()
+  await new Promise(resolve => setTimeout(resolve, 500))
+  assert.equal(searches.length, 2)
 })

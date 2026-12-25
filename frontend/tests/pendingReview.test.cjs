@@ -262,3 +262,85 @@ test('short customer fields fit their headers and values while long and narrativ
   const widths = nodes(tree).filter(node => node.type === 'col').slice(0, fields.length).map(node => parseFloat(node.props.style.width))
   assert.deepEqual(widths, fields.map(field => field[5]))
 })
+
+
+test('customer filters, duplicate groups and adding a row use the complete table', async () => {
+  const data = model()
+  const calls = []
+  const api = {
+    ...data.api,
+    listTables: async () => [{ id: 'a', name: '客户表', row_count: 6, uncertain_count: 7 }],
+    getTable: async (...args) => {
+      calls.push(args)
+      const detail = await data.api.getTable(...args)
+      return args[3] ? { ...detail, rows: detail.rows.slice(0, 1), total: 1 } : detail
+    },
+    addRow: async () => {
+      const row = { id: 'new', position: 89, cells: {}, original_cells: {}, uncertain: [] }
+      data.rows.push(row)
+      return row
+    },
+  }
+  const h = harness({
+    '../../api/customerTables': { __esModule: true, default: api },
+    'react-router-dom': { useNavigate: () => () => {}, useLocation: () => ({ state: null }), useParams: () => ({}) },
+    '../../components/business/customers/FieldOrganizer': { __esModule: true, default: 'FieldOrganizer' },
+  })
+  const Page = h.load('pages/Customers/CustomerManagementPage').default
+  async function render() {
+    for (let i = 0; i < 5; i++) { h.render(() => Page({})); h.mount(); await settle() }
+    return h.render(() => Page({}))
+  }
+  let tree = await render()
+  button(tree, '整理重复字段').props.onClick()
+  tree = await render()
+  nodes(tree).find(node => node.type === 'FieldOrganizer').props.onDuplicates('phone')
+  tree = await render()
+  assert.deepEqual(calls.at(-1), ['a', 1, 5, '', false, 'phone', 'duplicate'])
+  button(tree, '清除').props.onClick()
+  tree = await render()
+  const change = (name, value) => nodes(tree).find(node => node.props?.['aria-label'] === name).props.onChange({ target: { value } })
+  change('筛选列', 'name')
+  tree = await render()
+  change('匹配方式', 'exact')
+  tree = await render()
+  change('搜索客户', ' 客户88 ')
+  tree = await render()
+  nodes(tree).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  tree = await render()
+  assert.deepEqual(calls.at(-1), ['a', 1, 5, '客户88', false, 'name', 'exact'])
+  assert.ok(text(tree).includes('匹配 1 / 6 条'))
+  button(tree, '新增行').props.onClick()
+  await settle()
+  tree = await render()
+  assert.deepEqual(calls.at(-1), ['a', 2, 5, '', false, '', 'contains'])
+  assert.ok(text(tree).includes('新增第 89 行'))
+  assert.ok(text(tree).includes('共 7 条'))
+})
+
+test('organizer scans without saving and only submits selected fields', async () => {
+  const applied = [], submitted = []
+  const changes = ['城市', '意向'].map(label => ({ label, target: label, source: '备注', new_column: true, filled: 2, reviewed: 0, skipped: 0 }))
+  const api = {
+    previewRepeatedFields: async () => ({ changes, duplicates: [] }),
+    deriveRepeatedFields: async (id, labels) => {
+      submitted.push([id, ...labels])
+      return { changes: [changes[1]] }
+    },
+  }
+  const h = harness({ '../../../api/customerTables': { __esModule: true, default: api } })
+  const Panel = h.load('components/business/customers/FieldOrganizer').default
+  const render = () => h.render(() => Panel({ tableId: 'a', onApply: result => applied.push(result) }))
+  render()
+  h.mount()
+  await settle()
+  let tree = render()
+  assert.equal(button(tree, '将选中字段归列（0）').props.disabled, true)
+  nodes(tree).filter(node => node.props?.type === 'checkbox')[1].props.onChange()
+  tree = render()
+  assert.deepEqual(submitted, [])
+  button(tree, '将选中字段归列（1）').props.onClick()
+  await settle()
+  assert.deepEqual(submitted, [['a', '意向']])
+  assert.deepEqual(applied, [[changes[1]]])
+})

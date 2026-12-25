@@ -1282,7 +1282,11 @@ async def _prepare_background_result(body: BackgroundRequest, progress=None):
                 key = public_search_key(body.organization, body.product, body.subject, body.grade,
                     body.training_mode, body.price_brand_a, body.price_brand_b, body.price_brand_c,
                     body.price_comparison_aspect, body.school, body.context)
-                progress(92, '已找到公开来源，正在整理摘要', {**preview, 'search_key': key})
+                sections = preview.get('education_sections') or []
+                pending = sum(s.get('status') == 'pending' for s in sections)
+                percent = 30 + int(50 * (len(sections) - pending) / len(sections)) if sections else 92
+                stage = '资料陆续返回，正在补充其余方向' if pending else '已找到公开来源，正在整理摘要'
+                progress(percent, stage, {**preview, 'search_key': key})
             options['on_sources'] = publish
     if body.context.strip():
         options['school_context'] = body.context.strip()

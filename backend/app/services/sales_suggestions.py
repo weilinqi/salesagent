@@ -93,8 +93,13 @@ async def sales_suggestions(body):
         '教培场景优先从具体学习经历追问到可观察的进步，再征求下一步意愿。不得承诺提分或虚构上海招生政策。'
         '不捏造功能、优惠、试听政策、承诺或客户事实；资料不足以确认的内容用了解需求、询问或核对表达。'
         'previous是之前展示过的角度与话术，本轮换不同角度，不只是同义改写。'
+        '考情摘要仅供设计追问，区域试卷不能说成学生所在学校试卷。不要引用升学率或承诺录取。'
         '检索概括不是已验证的产品承诺，不以第三方介绍为依据作保证。不同条目避免重复。',
-        {'previous': previous, 'profile': body.profile.model_dump(), 'background': [
+        {'previous': previous, 'profile': body.profile.model_dump(),
+         '考情摘要': [{'范围': s.scope, '方向': s.title, '摘要': s.source.summary[:180]}
+                  for s in body.background.education_sections if s.source and
+                  s.title in ('学校考情', '区域考试情况', '学科教学特点', '历年考试试卷')],
+         'background': [
             {'title': item.title, 'summary': item.summary, 'caveat': item.caveat}
             for item in body.background.insights]}, timeout=7)
     items, seen = [], {item['speech'] for item in previous}

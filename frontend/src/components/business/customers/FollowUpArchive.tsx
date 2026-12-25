@@ -152,13 +152,13 @@ export default function FollowUpArchive({ onBack, initialTableId = '' }: { onBac
       <form onSubmit={submitSearch} className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
         <label className="flex min-w-0 items-center gap-2 rounded-lg border border-indigo-200 bg-white px-3 sm:col-span-2 xl:col-span-2">
           <span className="shrink-0 text-xs font-medium text-indigo-700">来源表格</span>
-          <select aria-label="按来源表格筛选客户" value={tableId} onChange={event => { setTableId(event.target.value); setGrade(''); setPage(1); setData(null) }} className="min-w-0 flex-1 bg-transparent py-2.5 text-sm text-gray-900 outline-none">
+          <select data-guide="source" aria-label="按来源表格筛选客户" value={tableId} onChange={event => { setTableId(event.target.value); setGrade(''); setPage(1); setData(null) }} className="min-w-0 flex-1 bg-transparent py-2.5 text-sm text-gray-900 outline-none">
             <option value="">全部表格</option>
             {tableOptions.map(table => <option key={table.id} value={table.id}>{table.name}{table.source_sheet && table.source_sheet !== table.name ? ` · ${table.source_sheet}` : ''}（{table.row_count} 条）</option>)}
           </select>
         </label>
         <label className="sr-only" htmlFor="follow-up-archive-search">搜索客户</label>
-        <input id="follow-up-archive-search" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="在所选表格内搜索姓名、电话、等级或学科" className="min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 sm:col-span-2 xl:col-span-2" />
+        <input data-guide="archive-search" id="follow-up-archive-search" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="在所选表格内搜索姓名、电话、等级或学科" className="min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 sm:col-span-2 xl:col-span-2" />
         <select value={grade} onChange={event => setGrade(event.target.value)} className="rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-primary">
           <option value="">全部等级</option>
           {(data?.available_grades || []).map(value => <option key={value} value={value}>{value} 级</option>)}
@@ -196,7 +196,7 @@ export default function FollowUpArchive({ onBack, initialTableId = '' }: { onBac
                 <td className="px-4 py-4 text-gray-700"><p>{item.grade ? `${item.grade} 级` : '等级未填写'}</p><p className="mt-1 text-xs text-gray-500">{item.subject || '学科／需求未填写'}</p></td>
                 <td className="px-4 py-4 text-gray-600">{item.source_table}</td>
                 <td className="px-4 py-4"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${memo ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>{memo ? `已完成 ${item.follow_up_count} 次回访对练` : '暂无回访记录'}</span><p className="mt-1 text-xs text-gray-500">{dateLabel(item.last_follow_up_at)}</p></td>
-                <td className="px-5 py-4 text-right"><button type="button" onClick={() => void openPdf(item)} disabled={opening === key} className={`rounded-lg px-3 py-2 text-xs font-medium text-white disabled:opacity-60 ${memo ? 'bg-primary hover:bg-blue-700' : 'bg-amber-600 hover:bg-amber-700'}`}>{opening === key ? '正在生成…' : memo ? '查看回访纪要 PDF' : '查看回访建议 PDF'}</button></td>
+                <td className="px-5 py-4 text-right"><button type="button" data-guide="archive-pdf" onClick={() => void openPdf(item)} disabled={opening === key} className={`rounded-lg px-3 py-2 text-xs font-medium text-white disabled:opacity-60 ${memo ? 'bg-primary hover:bg-blue-700' : 'bg-amber-600 hover:bg-amber-700'}`}>{opening === key ? '正在生成…' : memo ? '查看回访纪要 PDF' : '查看回访建议 PDF'}</button></td>
               </tr>
             })}
           </tbody>

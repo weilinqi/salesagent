@@ -6,17 +6,21 @@ export interface GuideDemoRow {
   badge?: string
 }
 
+// Coordinates are pixels in the original screenshot, independent of display size.
+export type GuideRect = [x: number, y: number, width: number, height: number]
+
 export interface GuideDemoVisualFrame {
   src: string
-  cursor: { left: string; top: string; click?: boolean }
+  region?: GuideRect
+  highlight?: GuideRect
 }
 
 export interface GuideDemoVisual {
   frames: Array<GuideDemoVisualFrame | null>
 }
 
-const shot = (name: string, left = '50%', top = '50%'): GuideDemoVisualFrame => ({
-  src: `/guide/${name}.png`, cursor: { left, top },
+const shot = (name: string, options: Omit<GuideDemoVisualFrame, 'src'> = {}): GuideDemoVisualFrame => ({
+  src: `/guide/${name}.png`, ...options,
 })
 
 export interface GuideDemoTask {
@@ -24,6 +28,9 @@ export interface GuideDemoTask {
   title: string
   useCase: string
   prerequisite?: string
+  question?: string
+  answer?: string
+  targets?: string[]
   steps: string[]
   result: string
   kind: GuideDemoKind
@@ -42,6 +49,16 @@ export interface GuideDemoTask {
   }
 }
 
+const locateHeader = shot('customer-locate-header', { highlight: [270, 45, 94, 49] })
+
+function customerTask({ shots, ...task }: Omit<GuideDemoTask, 'sample' | 'visual'> & { shots: (string | GuideDemoVisualFrame)[] }): GuideDemoTask {
+  return {
+    ...task,
+    sample: { windowTitle: task.title },
+    visual: { frames: shots.map(item => typeof item === 'string' ? shot(`customers/${item}`) : item) },
+  }
+}
+
 export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
   dashboard: [
     {
@@ -52,7 +69,9 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['在“最近活动”中点击需要复盘的一条已完成练习'],
       result: '系统进入该次练习的复盘页，可继续查看对话、评分和改进建议。',
       kind: 'report',
-      visual: { frames: [shot('dashboard-recent-activity', '48%', '20%')] },
+      visual: { frames: [
+        shot('dashboard-recent-activity', { region: [0, 0, 1077, 245], highlight: [32, 94, 989, 123] }),
+      ] },
       sample: {
         windowTitle: '仪表盘 · 最近活动',
         sectionLabel: '最近活动',
@@ -74,7 +93,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['查看本周进度', '对比平均得分', '决定今天练哪个模式'],
       result: '根据本周数据进入对练或历史复盘。',
       kind: 'report',
-      visual: { frames: [shot('dashboard-weekly-progress', '55%', '40%'), null, null] },
+      visual: { frames: [
+        shot('dashboard-weekly-progress', { region: [0, 165, 1116, 459] }),
+        shot('dashboard-weekly-progress', { region: [45, 382, 1038, 75] }),
+        null,
+      ] },
       sample: {
         windowTitle: '仪表盘 · 本周训练',
         sectionLabel: '本周概览',
@@ -93,14 +116,12 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       id: 'select-training-module',
       title: '选择训练模块',
       useCase: '先按本次沟通目标选择对应的训练入口，例如从头练习完整销售流程。',
-      steps: ['在目标训练卡中点击“开始准备”'],
+      steps: ['选择要练习的模式，点击卡片里的“开始准备”。图中以“完整销售对练”为例。'],
       result: '进入该训练模块的准备页，开始填写本次客户情景。',
       kind: 'form',
-      visual: {
-        frames: [
-          { src: '/guide/practice-module-select.png', cursor: { left: '12%', top: '42%', click: true } },
-        ],
-      },
+      visual: { frames: [
+        shot('practice-module-select', { region: [0, 0, 690, 299], highlight: [46, 211, 142, 56] }),
+      ] },
       sample: {
         windowTitle: '对练 · 选择训练模块',
         sectionLabel: '完整销售对练',
@@ -121,9 +142,9 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       result: '客户情景和 SPIN 清单准备好后，可继续查看资料与参考话术。',
       kind: 'form',
       visual: { frames: [
-        { src: '/guide/practice-preparation-entry.png', cursor: { left: '56%', top: '10%' } },
-        { src: '/guide/practice-spin-before.png', cursor: { left: '50%', top: '48%', click: true } },
-        shot('practice-spin-questions-redacted', '49%', '40%'),
+        shot('practice-preparation-entry', { region: [848, 0, 833, 174] }),
+        shot('practice-spin-before', { region: [420, 111, 1195, 567] }),
+        shot('practice-spin-questions-redacted', { region: [0, 0, 1971, 658] }),
       ] },
       sample: {
         windowTitle: '对练 · 情景准备',
@@ -145,10 +166,10 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       result: '进入实时对练，AI 客户会以已填写的情景和资料为背景开始回应。',
       kind: 'bubble',
       visual: { frames: [
-        shot('practice-public-research', '46%', '30%'),
-        { src: '/guide/practice-talking-points.png', cursor: { left: '49%', top: '40%' } },
-        { src: '/guide/practice-pdf-controls.png', cursor: { left: '28%', top: '50%' } },
-        { src: '/guide/practice-talking-points.png', cursor: { left: '49%', top: '87%' } },
+        shot('practice-public-research', { region: [0, 0, 1809, 401] }),
+        shot('practice-talking-points', { region: [0, 0, 1287, 227] }),
+        shot('practice-pdf-controls'),
+        shot('practice-talking-points', { region: [0, 225, 1287, 161], highlight: [13, 300, 1261, 72] }),
       ] },
       sample: {
         windowTitle: '对练 · 销售资料与话术',
@@ -168,7 +189,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['客户答应试听', '侧栏出现“待办事件 · 试听”', '选择试听结果并确认'],
       result: '系统插入时间推进提示，后续对话会承认试听已经发生。',
       kind: 'bubble',
-      visual: { frames: [null, shot('practice-live-tip', '45%', '18%'), null] },
+      visual: { frames: [
+        null,
+        shot('practice-live-tip', { region: [0, 0, 589, 294] }),
+        shot('practice-live-tip', { region: [0, 77, 589, 218] }),
+      ] },
       sample: {
         windowTitle: '对练 · 试听里程碑',
         sectionLabel: '实时对话',
@@ -188,10 +213,15 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       id: 'end-practice',
       title: '结束对练并查看报告',
       useCase: '家长已经明确报名、拒绝或仍在犹豫，可以结束本轮训练。',
-      steps: ['点击“结束对练并查看复盘”', '先查看本阶段总结，再打开完整复盘', '查看综合评价与 SPIN 四维评分', '阅读做得好、需改进和下次练习重点'],
+      steps: ['点击“结束对练并查看复盘”', '看完阶段总结，点击右下角的“查看完整报告”。', '查看综合评价与 SPIN 四维评分', '阅读做得好、需改进和下次练习重点'],
       result: '生成总分、能力分项和改进建议。',
       kind: 'report',
-      visual: { frames: [shot('practice-end-controls', '30%', '50%'), shot('practice-phase-summary', '76%', '91%'), shot('practice-review-score', '50%', '35%'), shot('practice-review-details', '50%', '26%')] },
+      visual: { frames: [
+        shot('practice-end-controls', { highlight: [55, 44, 258, 69] }),
+        shot('practice-phase-summary', { region: [540, 568, 484, 179], highlight: [770, 657, 215, 83] }),
+        shot('practice-review-score', { region: [0, 0, 1549, 986] }),
+        shot('practice-review-details', { region: [0, 0, 1462, 571] }),
+      ] },
       sample: {
         windowTitle: '对练 · 结束与复盘',
         sectionLabel: '最终复盘',
@@ -209,13 +239,13 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       title: '检索公开资料或自己搜知识库',
       useCase: '需要在进入对练前确认学校、课程或退费规则等依据。',
       prerequisite: '已填写学校、机构、课程、年级或学科中的至少一项。',
-      steps: ['填写学校、机构或课程后，等待准备页自动检索公开资料', '需要查内部资料时，在搜索框输入关键词并点击“搜索知识库”', '查看检索结果的来源和日期，区分内部知识与外部网络'],
+      steps: ['填写学校、机构或课程后，等待准备页自动检索公开资料', '在左侧输入关键词，例如“退费规则”，再点击右侧的“搜索知识库”。', '查看检索结果的来源和日期，区分内部知识与外部网络'],
       result: '资料带来源展示：内部知识标注“知识库 · 内部”，网络补充标注“外部网络 · 仅供参考”。',
       kind: 'search',
       visual: { frames: [
-        shot('practice-research-loading', '43%', '19%'),
-        shot('practice-knowledge-search-controls', '47%', '73%'),
-        shot('practice-public-research', '30%', '10%'),
+        shot('practice-research-loading', { region: [0, 0, 1203, 310] }),
+        shot('practice-knowledge-search-controls', { region: [10, 116, 850, 99], highlight: [656, 133, 182, 63] }),
+        shot('practice-public-research', { region: [0, 195, 1809, 227] }),
       ] },
       sample: {
         windowTitle: '对练 · 外部公开资料',
@@ -235,7 +265,13 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['进入实时对练后，先看侧栏“这一句说什么”的建议', '发送一轮消息后再看更新后的提醒，按实际情况决定下一句', '展开“我的问题清单”，查看自动识别或手动勾选的已问问题', '查看“待确认的客户信息”，识别还需要询问的内容', '展开“已知客户信息”，避免重复询问已确认的内容'],
       result: '侧栏随对话更新建议与信息状态；建议供参考，消息仍由你决定。',
       kind: 'bubble',
-      visual: { frames: [shot('practice-live-tip', '46%', '55%'), shot('practice-live-tip', '48%', '72%'), shot('practice-question-checklist', '43%', '49%'), shot('practice-unknown-customer', '43%', '40%'), shot('practice-known-customer', '43%', '40%')] },
+      visual: { frames: [
+        shot('practice-live-tip', { region: [0, 288, 589, 570] }),
+        shot('practice-live-tip', { region: [0, 288, 589, 570] }),
+        shot('practice-question-checklist', { region: [0, 236, 592, 410] }),
+        shot('practice-unknown-customer', { region: [0, 0, 562, 340] }),
+        shot('practice-known-customer', { region: [0, 0, 588, 457] }),
+      ] },
       sample: {
         windowTitle: '对练 · 实时指导',
         sectionLabel: '实时对话',
@@ -255,10 +291,14 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       id: 'practice-timer',
       title: '暂停并累计练习时长',
       useCase: '中途接电话或离开，回来后继续练习，不想把离开的时间算进去。',
-      steps: ['在对话底部查看本次用时', '离开前点击“⏸ 暂停”', '回来后点击“▶ 继续”；退出再进入仍会接着累计'],
+      steps: ['在对话底部查看本次用时', '离开前点击计时器右侧的“暂停”，按钮会变为“继续”。', '回来后点击“▶ 继续”；退出再进入仍会接着累计'],
       result: '暂停期间不计时，画像页的练习时长按实际练习时间累计。',
       kind: 'report',
-      visual: { frames: [shot('practice-timer-controls', '36%', '50%'), shot('practice-timer-controls', '71%', '50%'), shot('practice-timer-controls', '71%', '50%')] },
+      visual: { frames: [
+        shot('practice-timer-controls'),
+        null,
+        shot('practice-timer-controls', { highlight: [248, 41, 109, 40] }),
+      ] },
       sample: {
         windowTitle: '对练 · 练习计时',
         sectionLabel: '本次练习',
@@ -272,102 +312,131 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
     },
   ],
   customers: [
-    {
-      id: 'locate-pending-content',
-      title: '定位并处理待确认内容',
-      useCase: '黄色内容分散在很多行时，集中查看 AI 不确定的内容。',
-      prerequisite: '当前表格存在待确认项时，表头才显示“定位”。',
-      steps: ['打开有黄色待确认项的客户表格', '在最右侧“待确认内容”表头点击“定位”', '在集中列表逐项核对，可确认单项或当前行', '处理后返回原表格，继续编辑其余客户信息'],
-      result: '集中列表保留原始行号，已确认的黄色项会从待确认列表移除。',
-      kind: 'table',
-      visual: { frames: [shot('customer-table-toolbar', '81%', '77%'), shot('customer-locate-header', '79%', '49%'), shot('customer-pending-redacted', '92%', '49%'), shot('customer-pending-redacted', '91%', '18%')] },
-      sample: { windowTitle: '客户管理 · 定位待确认内容', sectionLabel: '待确认内容', result: '已核对的内容从待确认列表移除。' },
-    },
-    {
-      id: 'import-table',
-      title: '导入并确认客户表格',
-      useCase: '把 Excel 客户名单导入系统，并处理 AI 不确定的黄色单元格。',
-      steps: ['在客户管理页点击“上传表格”并选择客户文件', '等待识别完成，再从“已导入表格”选择目标表格', '核对黄色待确认项，必要时使用“定位”集中处理'],
-      result: '表格可以正常搜索和编辑，黄色状态消失。',
-      kind: 'table',
-      visual: { frames: [shot('customer-management-header', '92%', '50%'), shot('customer-imported-tables', '60%', '54%'), shot('customer-table-toolbar', '71%', '13%')] },
-      sample: {
-        windowTitle: '客户管理 · 导入表格',
-        sectionLabel: '华东区客户到访记录（手填）',
-        rows: [
-          { primary: '张三', secondary: '13800138000', badge: '预算待确认' },
-          { primary: '李四', secondary: '13912345678', badge: '已确认' },
-          { primary: '孙经理', secondary: '13700022222', badge: '已确认' },
-        ],
-        result: '已确认 1 条待校验内容，表格识别完成。',
-      },
-    },
-    {
-      id: 'search-customer',
-      title: '搜索并定位客户',
-      useCase: '客户很多时，用姓名、电话或备注快速找到某一条记录。',
-      steps: ['在搜索框输入客户姓名、电话或备注', '点击“搜索”，让表格按该关键词筛选'],
-      result: '表格仅保留匹配记录，随后可在该行继续编辑或发起回访。',
-      kind: 'search',
-      visual: { frames: [shot('customer-search-field', '43%', '72%'), shot('customer-table-toolbar', '95%', '52%')] },
-      sample: {
-        windowTitle: '客户管理 · 搜索客户',
-        sectionLabel: '华东区客户到访记录（手填）',
-        query: '孙经理',
-        rows: [
-          { primary: '张三', secondary: '13800138000', badge: 'A' },
-          { primary: '孙经理', secondary: '13700022222', badge: 'A' },
-          { primary: '王五', secondary: '13600014567', badge: 'B' },
-        ],
-        result: '找到 1 条记录：孙经理 · 13700022222',
-      },
-    },
-    {
-      id: 'start-follow-up',
-      title: '从客户记录发起回访',
-      useCase: '已经定位到某位客户，希望带着他的信息直接进入回访练习。',
-      steps: ['在目标客户所在行点击“回访”', '确认客户姓名、历史沟通摘要和当前进度已自动带入', '补充本次回访预期后，点击“开始回访对练”'],
-      result: '进入回访准备页面，客户上下文自动带入。',
-      kind: 'bubble',
-      visual: { frames: [shot('customer-followup-row', '17%', '23%'), shot('practice-followup-redacted', '50%', '49%'), shot('practice-start-followup', '48%', '50%')] },
-      sample: {
-        windowTitle: '客户管理 · 发起回访',
-        sectionLabel: '孙经理 · 重点客户',
-        rows: [
-          { primary: '孙经理', secondary: '13700022222', badge: '回访' },
-          { primary: '上次沟通', secondary: '已了解课程，预算待确认' },
-        ],
-        bubble: {
-          title: '已带入客户上下文',
-          body: '孙经理 · 13700022222 · 已了解课程，预算待确认',
-          action: '开始回访练习',
-        },
-        result: '对练准备页已打开，客户资料和沟通进度已自动填入。',
-      },
-    },
-    {
-      id: 'follow-up-archive',
-      title: '筛选回访档案并查看建议或纪要',
-      useCase: '想跨客户表查找回访记录，或为尚未回访的客户准备下一次沟通。',
-      prerequisite: '已在客户管理中导入客户表格。',
+    customerTask({
+      id: 'import-table', title: '导入 Excel 客户名单', kind: 'table',
+      useCase: '第一次使用，或需要同步新版名单。',
       steps: [
-        '在客户管理页点击“回访档案”，进入汇总页面',
-        '在“来源表格”中选择一张客户表；也可选择“全部表格”跨表查看',
-        '按需输入姓名、电话、等级或学科，并设置等级、回访状态及日期范围，然后点击“搜索”',
-        '查看每位客户的回访情况：未回访时打开“回访建议 PDF”，已有对练记录时打开“回访纪要 PDF”',
-        '在 PDF 中核对已保存的客户信息、资料搜索与对练结果；需要留存时点击“下载”',
+        '点击右上角的“上传表格”，选择 .xlsx、.xlsm 或 .csv 文件。',
+        '等导入完成，在“已导入表格”里点选要查看的工作表，核对记录数。',
+        '检查表头和前几行。遇到黄色内容，横向滚到最右侧，点“定位”逐项核对。',
       ],
-      result: '找到目标客户的回访资料；未回访客户可查看建议，已回访客户可回顾纪要。',
-      kind: 'table',
-      visual: { frames: [
-        shot('followup-archive-overview', '13%', '13%'),
-        shot('followup-archive-table-filter', '29%', '46%'),
-        shot('followup-archive-overview', '72%', '35%'),
-        shot('followup-archive-status-actions', '72%', '54%'),
-        shot('followup-archive-memo-redacted', '88%', '5%'),
-      ] },
-      sample: { windowTitle: '客户管理 · 回访档案' },
-    },
+      shots: ['upload', shot('customer-imported-tables'), locateHeader],
+      targets: ['upload', 'tables', 'locate'],
+      result: '选中的工作表会显示在下方，点击单元格就能编辑。',
+      question: '重新上传同名文件，会覆盖我改过的内容吗？',
+      answer: '系统会尝试匹配原表，追加新记录并补齐空格。导入后请核对新增数量和表头。没有黄色内容时无需定位。',
+    }),
+    customerTask({
+      id: 'add-customer', title: '新增一位客户', kind: 'table',
+      useCase: '在现有名单末尾加一行，填写联系人和电话。',
+      steps: [
+        '选好工作表，点击“新增列”左边的“新增行”。点击一次就会创建一条空白记录。',
+        '页面会清除筛选，跳到末页。直接在新行第一格输入内容，按 Tab 键移到下一格。',
+        '想修改已有资料，点击对应单元格即可。离开单元格或按 Ctrl + 回车保存。',
+      ],
+      shots: ['row', 'new-row', 'edit'],
+      targets: ['row', 'new-cell', 'grid'],
+      result: '记录总数增加一条。保存后可以按姓名搜索，核对刚录入的客户。',
+      question: '为什么添加后之前的搜索结果消失了？',
+      answer: '新行还没有姓名，可能不符合原来的条件。系统会先恢复全部记录，再定位到新行，原记录仍保留。',
+    }),
+    customerTask({
+      id: 'search-customer', title: '搜索客户和筛选空值', kind: 'search',
+      useCase: '按姓名、手机号、备注查整张表，或找出资料不全的客户。',
+      steps: [
+        '保留“全部列”和“包含”，在搜索框输入姓名或电话。输入“王女士 上海”可查找同时含有这两个词的记录。',
+        '点击“搜索”或按回车。系统会检查当前工作表的所有页。',
+        '看搜索框下的匹配数量。点“清除”恢复全部记录。',
+        '需要检查漏填的信息？先选“手机号”列，再把匹配方式改为“为空”。也可以选“不为空”或“重复值”。',
+      ],
+      shots: ['query', 'submit', 'found', 'empty'],
+      targets: ['query', 'submit', 'clear', 'filters'],
+      result: '列表只显示命中的行，原表行号保留。选择空值或重复值后自动筛选。',
+      question: '为什么搜索不到客户？',
+      answer: '先确认选对了工作表。点击“清除”，改用“全部列”和“包含”，只输入姓名的一部分或手机尾号再试。',
+    }),
+    customerTask({
+      id: 'find-duplicates', title: '查找重复手机号', kind: 'search',
+      useCase: '把相同号码排在一起，核对是否重复录入。',
+      steps: [
+        '点击表格上方紫色的“整理重复字段”。扫描会检查整张表。',
+        '点击“手机号”旁的统计。例如“1 组 / 2 条”表示一个号码出现在两条记录中。',
+        '对照联系人和备注，核实是否为同一人。点击“清除”返回全部记录。',
+        '也可以直接在表格上方选“手机号”列，再选择“重复值”，随时重新查重。',
+      ],
+      shots: ['organizer', 'duplicates', 'duplicates-result', 'filter'],
+      targets: ['organizer', 'duplicates', 'clear', 'filters'],
+      result: '相同的非空值排在一起。查重不会合并或删除任何客户。',
+      question: '为什么看不到手机号这一项？',
+      answer: '面板仅显示存在重复值的列。先检查列名，也可在表格上方选择电话列，将匹配方式改成“重复值”。',
+    }),
+    customerTask({
+      id: 'organize-fields', title: '把备注里的预算提取成列', kind: 'table',
+      useCase: '把多行中重复出现的字段单独列出来，方便筛选。',
+      steps: [
+        '例如两条备注分别写着“预算：5000”和“预算：8000”。点击“整理重复字段”。',
+        '在提取区域勾选“预算”。先看将填入几格、跳过几格，确认目标列正确。',
+        '点击“将选中字段归列”。只有勾选的字段会按本次选择处理。',
+        '向右滚动核对“预算”列。示例中分别填入 5000 和 8000，两条原备注仍保留。',
+      ],
+      shots: ['organizer', 'pick', 'apply', 'budget'],
+      targets: ['organizer', 'pick', 'apply', 'organized'],
+      result: '已有同名列时补空格，否则新增一列。已有内容和原备注保留。',
+      question: '为什么没有需要补入的字段？',
+      answer: '手动整理至少需要两行写有同一个字段，例如“预算：金额”。已自动归列、没有空格可补或存在多个同名目标列时，不会重复添加。',
+    }),
+    customerTask({
+      id: 'add-column', title: '新增列或修改列名', kind: 'table',
+      useCase: '给所有客户加一个“跟进人”字段，或修改现有表头。',
+      steps: [
+        '在表格上方点击“新增列”，输入列名，例如“跟进人”，点击确定。',
+        '向表格右侧滚动，找到新增的“跟进人”列，按行填写内容。',
+        '如果只想改名，直接点击原来的列名，例如“城市”，输入新名称并确定。',
+      ],
+      shots: ['column', 'new-column', 'rename'],
+      targets: ['column', 'last-column', 'headers'],
+      result: '新列可以逐行填写。修改列名会保留该列已有的内容。',
+      question: '新增行和新增列有什么区别？', answer: '多一位客户用“新增行”，多一项要记录的信息用“新增列”。',
+    }),
+    customerTask({
+      id: 'locate-pending-content', title: '核对黄色待确认内容', kind: 'table',
+      useCase: '集中检查号码、日期等可能有误的信息。',
+      steps: [
+        '向右滚动到“待确认内容”表头，点击“定位”。仅有待确认项时才会显示这个按钮。',
+        '按原序号核对内容。确认无误后点对应的“确认”。示例里的电话还写着“待补充”，应先回原表补齐。',
+        '点击“返回原表”，找到原序号并修改有误的单元格。核实后再确认。',
+      ],
+      shots: [locateHeader, 'confirm', 'return'],
+      targets: ['locate', 'pending', 'return'],
+      result: '已确认的项目会从待确认列表移除，原表客户记录仍然保留。',
+      question: '可以直接批量确认吗？', answer: '批量确认会处理整张表的所有待确认项，不会自动修正错误。建议逐项核实后再使用。',
+    }),
+    customerTask({
+      id: 'start-follow-up', title: '从客户记录开始回访对练', kind: 'form',
+      useCase: '带着已有的客户资料，练习下一次沟通。',
+      steps: [
+        '找到目标客户，点击该行最左侧的“回访”。',
+        '核对带入的资料，补齐客户姓名、拟推荐课程或服务和本次回访目标，例如“确认本周试听时间”。',
+        '点击页面下方的“开始回访对练”，与模拟客户练习沟通。',
+      ],
+      shots: ['follow', 'goal', 'start'],
+      result: '系统进入模拟回访，不会拨打真实客户的电话。',
+      question: '为什么按钮显示“请先补充必填信息”？', answer: '回到客户信息区，逐一检查标有“必填”的项目，补齐后再开始。',
+    }),
+    customerTask({
+      id: 'follow-up-archive', title: '查找回访建议和纪要', kind: 'search',
+      useCase: '跨表查找客户，查看回访前的建议或回访后的 PDF 纪要。',
+      steps: [
+        '点击页面右上角的“回访档案”。',
+        '核对“来源表格”。想跨表搜索时选择“全部表格”。',
+        '输入姓名、电话、等级或学科，按需设置回访状态和日期，再点击“搜索”。',
+        '在客户右侧点击“查看回访纪要 PDF”或“查看回访建议 PDF”。需要留存时，在预览窗口点“下载”。',
+      ],
+      shots: ['archive', 'archive-table', 'archive-name', shot('followup-archive-status-actions')],
+      targets: ['archive', 'source', 'archive-search', 'archive-pdf'],
+      result: '有已完成回访的客户可以查看纪要，尚未回访的客户可以查看建议。',
+      question: '找不到某位客户的档案怎么办？', answer: '检查来源表格，选择“全部客户”，清空日期范围后再搜索。',
+    }),
   ],
   briefs: [
     {
@@ -395,7 +464,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['打开“我的订阅”，勾选要关注的行业', '按需填写关键词，让推送更精准', '点击“保存订阅”，确认保存成功'],
       result: '后台每天 8:30 拉取订阅行业的新闻；也可点击“立即刷新”。',
       kind: 'settings',
-      visual: { frames: [shot('brief-subscribe-form', '38%', '40%'), shot('brief-subscribe-form', '49%', '69%'), shot('brief-subscribe-saved', '28%', '49%')] },
+      visual: { frames: [
+        shot('brief-subscribe-form', { region: [0, 138, 990, 530], highlight: [296, 165, 182, 88] }),
+        shot('brief-subscribe-form', { region: [40, 889, 966, 232] }),
+        shot('brief-subscribe-saved', { highlight: [27, 20, 200, 77] }),
+      ] },
       sample: {
         windowTitle: '行业简报 · 推送设置',
         sectionLabel: '每日简报',
@@ -413,7 +486,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['展开“一次性生成（不订阅）”', '选择行业并按需填写关键词', '点击“生成”，再核对简报的来源原文'],
       result: '生成当前行业简报，不改变每日订阅。',
       kind: 'search',
-      visual: { frames: [shot('brief-once-form', '17%', '25%'), shot('brief-once-form', '40%', '59%'), shot('brief-once-form', '94%', '56%')] },
+      visual: { frames: [
+        shot('brief-once-form', { region: [0, 0, 605, 216], highlight: [29, 17, 358, 75] }),
+        shot('brief-once-form', { region: [0, 82, 2010, 134] }),
+        shot('brief-once-form', { region: [1644, 54, 556, 162], highlight: [2025, 101, 136, 80] }),
+      ] },
       sample: { windowTitle: '行业简报 · 一次性生成' },
     },
   ],
@@ -425,7 +502,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['进入“文档管理”，选择原始 PDF 文件和资料类型', '点击“上传并入库”，等待处理完成', '点击“刷新状态”，检查文档和知识片段数量'],
       result: '文档可被知识库搜索引用。',
       kind: 'table',
-      visual: { frames: [shot('knowledge-documents', '48%', '46%'), shot('knowledge-documents', '92%', '47%'), shot('knowledge-documents', '74%', '31%')] },
+      visual: { frames: [
+        shot('knowledge-documents', { region: [0, 0, 845, 448], highlight: [408, 311, 143, 62] }),
+        shot('knowledge-documents', { region: [1670, 285, 530, 135], highlight: [2008, 309, 151, 70] }),
+        shot('knowledge-documents', { region: [786, 157, 625, 166], highlight: [1018, 192, 168, 86] }),
+      ] },
       sample: {
         windowTitle: '知识库 · 文档入库',
         sectionLabel: '待处理文档',
@@ -443,7 +524,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['输入示例词“通货膨胀”', '选择本地检索或自动检索', '阅读匹配片段、来源和匹配度，再按需打开原文'],
       result: '返回可追溯来源的知识片段，为销售解释和应对预算顾虑提供参考。',
       kind: 'search',
-      visual: { frames: [shot('knowledge-search', '48%', '64%'), shot('knowledge-search', '29%', '43%'), null] },
+      visual: { frames: [
+        shot('knowledge-search', { region: [31, 263, 1122, 256] }),
+        shot('knowledge-search', { region: [39, 275, 710, 240], highlight: [220, 350, 386, 75] }),
+        null,
+      ] },
       sample: {
         windowTitle: '知识库 · 搜索',
         sectionLabel: '检索结果',
@@ -464,7 +549,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['选择日期范围', '选择练习类型', '查看筛选后的练习记录'],
       result: '列表只保留符合条件的练习。',
       kind: 'search',
-      visual: { frames: [shot('history-list', '18%', '26%'), shot('history-list', '7%', '26%'), shot('history-list', '48%', '61%')] },
+      visual: { frames: [
+        shot('history-list', { region: [0, 245, 623, 132], highlight: [234, 274, 209, 68] }),
+        shot('history-list', { region: [0, 245, 623, 132], highlight: [25, 274, 202, 68] }),
+        shot('history-list', { region: [0, 353, 2269, 546] }),
+      ] },
       sample: {
         windowTitle: '历史 · 练习记录',
         sectionLabel: '近 30 天',
@@ -483,7 +572,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['在目标记录右侧点击“查看”', '在报告中查看评分和能力分项', '查看问题和改进建议；需要时用“查看对话”回顾原话'],
       result: '显示完整对话、评分和改进建议。',
       kind: 'report',
-      visual: { frames: [shot('history-list', '96%', '45%'), shot('practice-review-score', '50%', '39%'), shot('practice-review-details', '48%', '34%')] },
+      visual: { frames: [
+        shot('history-list', { region: [1791, 367, 478, 185], highlight: [2120, 419, 100, 65] }),
+        shot('practice-review-score', { region: [0, 0, 1549, 986] }),
+        shot('practice-review-details', { region: [0, 0, 1462, 571] }),
+      ] },
       sample: {
         windowTitle: '历史 · 复盘报告',
         sectionLabel: '高三数学价格异议',
@@ -505,7 +598,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['完成对练并生成复盘后打开“画像”', '先看练习次数、有效练习时长、最强项和待提升', '查看六维能力雷达，再对照下方各项等级与说明'],
       result: '根据已完成且有报告的练习查看能力分布；没有有效样本时显示提示。',
       kind: 'report',
-      visual: { frames: [shot('profile-overview', '53%', '45%'), shot('profile-overview', '80%', '41%'), shot('profile-radar', '51%', '48%')] },
+      visual: { frames: [
+        shot('profile-overview'),
+        shot('profile-overview'),
+        shot('profile-radar'),
+      ] },
       sample: {
         windowTitle: '画像 · 能力分析',
         sectionLabel: '六维能力',
@@ -526,9 +623,9 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       result: '姓名和个人简介保存到账号资料。',
       kind: 'form',
       visual: { frames: [
-        shot('profile-edit-button', '51%', '51%'),
-        shot('profile-edit-form', '49%', '38%'),
-        shot('profile-edit-form', '90%', '85%'),
+        shot('profile-edit-button', { highlight: [39, 20, 139, 77] }),
+        shot('profile-edit-form', { region: [0, 0, 826, 461] }),
+        shot('profile-edit-form', { region: [475, 451, 351, 147], highlight: [719, 497, 78, 79] }),
       ] },
       sample: {
         windowTitle: '画像 · 编辑资料',
@@ -547,7 +644,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['查看六维雷达图的报告平均分', '阅读“自我评估”：各项等级由系统从雷达图得分换算，无需手动填写', '展开阅读每项说明和卡片底部的统计口径提示'],
       result: '能力分只统计“已完成且有报告”的练习，次数和时长统计全部练习；样本少于 3 场时标注仅供参考。',
       kind: 'report',
-      visual: { frames: [shot('profile-radar', '50%', '46%'), shot('profile-score-explained', '55%', '48%'), shot('profile-score-explained', '46%', '83%')] },
+      visual: { frames: [
+        shot('profile-radar'),
+        shot('profile-score-explained', { region: [0, 0, 851, 430] }),
+        shot('profile-score-explained', { region: [0, 422, 856, 314] }),
+      ] },
       sample: {
         windowTitle: '画像 · 能力评分',
         sectionLabel: '自我评估',
@@ -568,7 +669,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['打开通知设置', '关闭不需要的提醒', '保存设置'],
       result: '通知中心只显示你选择接收的内容。',
       kind: 'settings',
-      visual: { frames: [shot('settings-notifications', '9%', '31%'), shot('settings-notifications', '95%', '52%'), shot('settings-notifications', '91%', '88%')] },
+      visual: { frames: [
+        shot('settings-notifications', { region: [0, 162, 566, 352], highlight: [59, 302, 92, 106] }),
+        shot('settings-notifications', { region: [0, 269, 1765, 444] }),
+        shot('settings-notifications', { region: [1300, 698, 465, 185], highlight: [1505, 761, 216, 77] }),
+      ] },
       sample: {
         windowTitle: '设置 · 通知偏好',
         sectionLabel: '通知',
@@ -587,7 +692,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['打开设置中的“AI 行为”', '选择 AI 响应速度、人格风格与提示级别', '按需切换“自动阶段总结”，然后保存设置'],
       result: '后续对练按保存的偏好运行。',
       kind: 'settings',
-      visual: { frames: [shot('settings-ai-behavior', '9%', '47%'), shot('settings-ai-behavior', '49%', '45%'), shot('settings-ai-behavior', '91%', '79%')] },
+      visual: { frames: [
+        shot('settings-ai-behavior', { region: [0, 198, 555, 360], highlight: [34, 434, 93, 108] }),
+        shot('settings-ai-behavior', { region: [196, 230, 920, 489] }),
+        shot('settings-ai-behavior', { region: [1295, 690, 452, 277], highlight: [1481, 863, 216, 78] }),
+      ] },
       sample: { windowTitle: '设置 · AI 行为' },
     },
     {
@@ -597,7 +706,11 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       steps: ['打开外观设置', '选择主题', '确认页面变化'],
       result: '主题立即应用并在下次登录保留。',
       kind: 'settings',
-      visual: { frames: [shot('settings-appearance', '7%', '43%'), shot('settings-appearance', '35%', '23%'), shot('settings-appearance', '19%', '23%')] },
+      visual: { frames: [
+        shot('settings-appearance', { region: [0, 208, 196, 272], highlight: [15, 372, 93, 70] }),
+        shot('settings-appearance', { region: [169, 45, 952, 219] }),
+        shot('settings-appearance', { region: [169, 45, 952, 219] }),
+      ] },
       sample: {
         windowTitle: '设置 · 外观',
         sectionLabel: '主题模式',

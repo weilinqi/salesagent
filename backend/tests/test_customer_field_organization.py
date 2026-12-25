@@ -78,6 +78,101 @@ class AutomaticFieldOrganizationApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_search_uses_current_values_across_pages_and_filters_before_pagination(self):
+        columns = [column("internal_name", "联系人"), column("tel", "电话", "phone"), column("memo", "备注")]
+        rows = [({"internal_name": f"客户{i}", "tel": "", "memo": "普通记录"}, {}, []) for i in range(6)]
+        rows.append(({"internal_name": "钱经理", "tel": "0571-88990011", "memo": "ＡＢＣ 设计"},
+                     {"memo": "过期内容"}, [card("地区", "杭州", "memo")]))
+        table_id, ids = self.seed(columns, rows)
+        for keyword in ("钱经理 abc", "杭州", "057188990011", "ABC 设计"):
+            result = self.detail(table_id, search=keyword, page=3)
+            self.assertEqual(result["page"], 1)
+            self.assertEqual([row["id"] for row in result["rows"]], [ids[-1]])
+            self.assertEqual(result["row_count"], 7)
+        for keyword in ("internal_name", "过期内容"):
+            self.assertEqual(self.detail(table_id, search=keyword)["total"], 0)
+        self.assertEqual(self.detail(table_id, column_key="memo", search="钱经理")["total"], 0)
+        self.assertEqual(self.detail(table_id, column_key="internal_name", search="钱", match="exact")["total"], 0)
+        self.assertEqual(self.detail(table_id, column_key="memo", search="abc 设计", match="exact")["total"], 1)
+        self.assertEqual(self.detail(table_id, column_key="tel", match="empty", page=2)["rows"][0]["position"], 6)
+        self.assertEqual(self.detail(table_id, column_key="tel", match="nonempty")["total"], 1)
+        for params in ({"match": "duplicate"}, {"column_key": "missing"}, {"match": "invalid"}):
+            response = self.client.get(f"/api/v1/customer-tables/{table_id}", params=params, headers=self.headers(self.user_id))
+            self.assertEqual(response.status_code, 422)
+
+    def test_duplicates_are_grouped_across_pages_without_removing_or_reordering_source_rows(self):
+        phones = ["0571-88990011", "13900000000", "", " ", "13800000000", "13900000000", "(0571) 88990011"]
+        table_id, ids = self.seed([column("tel", "电话", "phone")], [({"tel": phone}, {}, []) for phone in phones])
+        path = f"/api/v1/customer-tables/{table_id}/columns/derive-repeated-fields"
+        result = self.client.get(path, headers=self.headers(self.user_id)).json()
+        self.assertEqual(result["duplicates"], [{"key": "tel", "label": "电话", "groups": 2, "rows": 4}])
+        for page, expected in [(1, [1, 7]), (2, [2, 6])]:
+            data = self.detail(table_id, column_key="tel", match="duplicate", page_size=2, page=page)
+            self.assertEqual(data["total"], 4)
+            self.assertEqual([row["position"] for row in data["rows"]], expected)
+        self.assertEqual([row["id"] for row in self.detail(table_id, page_size=20)["rows"]], ids)
+
+    def test_appended_row_is_editable_on_unfiltered_last_page_even_after_deletion(self):
+        table_id, ids = self.seed([column("name", "联系人")], [
+            ({"name": f"客户{i}"}, {}, []) for i in range(6)
+        ])
+        path = f"/api/v1/customer-tables/{table_id}/rows"
+        headers = self.headers(self.user_id)
+        self.assertEqual(self.client.delete(f"{path}/{ids[1]}", headers=headers).status_code, 204)
+        self.assertEqual(self.detail(table_id, search="客户0")["total"], 1)
+        added = self.client.post(path, headers=headers, json={"cells": {}})
+        self.assertEqual(added.status_code, 201)
+        row = added.json()
+        self.assertEqual(row["cells"], {"name": ""})
+        self.assertEqual(self.detail(table_id, page=2)["rows"][0]["id"], row["id"])
+        saved = self.client.patch(f"{path}/{row['id']}", headers=headers,
+                                  json={"cells": {"name": "钱经理"}, "expected_cells": {"name": ""}})
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(self.detail(table_id, search="钱经理")["rows"][0]["id"], row["id"])
+
+    def test_manual_scan_combines_sources_and_skips_conflicting_values(self):
+        columns = [column("a", "备注"), column("b", "跟进记录")]
+        table_id, _ = self.seed(columns, [
+            ({"a": "地区：杭州", "b": ""}, {}, []),
+            ({"a": "", "b": "地区：宁波"}, {}, []),
+            ({"a": "地区：上海", "b": "地区：深圳"}, {}, []),
+        ])
+        path = f"/api/v1/customer-tables/{table_id}/columns/derive-repeated-fields"
+        response = self.client.post(path, headers=self.headers(self.user_id), json={"labels": ["地区"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result["changes"][0]["filled"], 2)
+        key = result["columns"][-1]["key"]
+        self.assertEqual([row["cells"].get(key) for row in result["rows"]], ["杭州", "宁波", None])
+
+    def test_manual_preview_is_read_only_and_applies_only_checked_fields(self):
+        columns = [column("notes", "备注", "note"), column("city", "城市")]
+        entries = [({"notes": "城市：上海；意向：体验", "city": "北京"}, {}, []),
+                   ({"notes": "城市：广州；意向：咨询", "city": ""}, {"city": "武汉"}, []),
+                   ({"notes": "城市：杭州", "city": ""}, {}, [])]
+        entries += [({"notes": "普通记录", "city": ""}, {}, []) for _ in range(7)]
+        table_id, _ = self.seed(columns, entries)
+        path = f"/api/v1/customer-tables/{table_id}/columns/derive-repeated-fields"
+        headers = self.headers(self.user_id)
+        original = self.detail(table_id)
+        preview = self.client.get(path, headers=headers).json()
+        self.assertEqual(self.detail(table_id), original)
+        changes = {item["label"]: item for item in preview["changes"]}
+        self.assertTrue(changes["意向"]["new_column"])
+        self.assertEqual(changes["城市"]["skipped"], 2)
+        self.assertEqual(changes["城市"]["filled"], 1)
+        stale = self.client.post(path, headers=headers, json={"labels": ["城市", "不存在"]})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.detail(table_id), original)
+        result = self.client.post(path, headers=headers, json={"labels": ["城市"]}).json()
+        self.assertEqual(len(result["columns"]), 2)
+        self.assertEqual([row["cells"]["city"] for row in result["rows"][:3]], ["北京", "", "杭州"])
+        result = self.client.post(path, headers=headers, json={"labels": ["意向"]}).json()
+        key = result["columns"][-1]["key"]
+        self.assertEqual(self.detail(table_id)["rows"][1]["cells"][key], "咨询")
+        self.assertEqual(result["rows"][0]["cells"]["notes"], entries[0][0]["notes"])
+        self.assertEqual(self.client.get(path, headers=headers).json()["changes"], [])
+
     def upload_with_wrong_model(self, filename, sheets):
         async def wrong_model(columns, *_):
             # Deliberately inject the original failure at the model boundary.

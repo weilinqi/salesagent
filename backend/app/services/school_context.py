@@ -125,6 +125,19 @@ def _directory_candidates(hint, context):
     return matches[:3] if len(matches) <= 3 or matches and rank(matches[0]) >= 6 else []
 
 
+def local_school_name(hint, context):
+    """Bounded fallback for the background job when online disambiguation times out."""
+    name = normalized_school(hint)
+    known = school_search_name(name)
+    if known != name:
+        return known
+    matches = _directory_candidates(name, context)
+    exact = [full for full in matches if re.sub(r'^上海(?:市|民办)?(?:宝山区)?', '', full) == name]
+    if len(exact) == 1:
+        return exact[0]
+    return matches[0] if len(matches) == 1 else ''
+
+
 def _authority(row):
     host = (urlsplit(str(row.get('url') or row.get('link') or '')).hostname or '').lower()
     return host.endswith(('.gov.cn', '.edu.cn', '.org.cn')) or host == 'school.bsedu.org.cn'
@@ -217,6 +230,10 @@ async def resolve_school_name(value, search, context=''):
         return name
     if re.search(r'(?:市|区|县).*(?:中学|小学|学校|高中)$', name):
         return name
+    # An exact local name (without the city/district prefix) needs no remote guess.
+    local = local_school_name(name, context)
+    if local and school_registry_entry(local) and re.sub(r'^上海(?:市|民办)?(?:宝山区)?', '', local) == name:
+        return local
     registry = _registry()
     try:
         from app.services.research_digest import ask_json

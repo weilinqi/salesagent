@@ -31,3 +31,9 @@
     }
   }
 }
+
+[data-guide-active] {
+  outline: 3px solid #e34712 !important;
+  outline-offset: -2px;
+  scroll-margin: 84px 10px;
+}

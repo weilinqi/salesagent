@@ -48,6 +48,21 @@ export interface CustomerTableDetail extends CustomerTableSummary {
 }
 
 
+export type CustomerMatch = 'contains' | 'exact' | 'empty' | 'nonempty' | 'duplicate'
+
+export interface FieldPreview {
+  changes: {
+    label: string
+    source: string
+    target: string
+    new_column: boolean
+    filled: number
+    reviewed: number
+    skipped: number
+  }[]
+  duplicates: { key: string; label: string; groups: number; rows: number }[]
+}
+
 export interface CustomerTableImportResult extends CustomerTableDetail {
   imported_tables: CustomerTableSummary[]
   added_rows: number
@@ -165,9 +180,11 @@ const api = {
     pageSize = 50,
     search = '',
     pendingOnly = false,
+    columnKey = '',
+    match: CustomerMatch = 'contains',
   ): Promise<CustomerTableDetail> {
     const response = await axios.get(`${API_BASE}/${tableId}`, {
-      params: { page, page_size: pageSize, search, pending_only: pendingOnly },
+      params: { page, page_size: pageSize, search, pending_only: pendingOnly, column_key: columnKey || undefined, match },
     })
     return response.data
   },
@@ -212,8 +229,13 @@ const api = {
     return response.data
   },
 
-  async deriveRepeatedFields(tableId: string): Promise<CustomerTableDetail> {
-    const response = await axios.post(`${API_BASE}/${tableId}/columns/derive-repeated-fields`)
+  async previewRepeatedFields(tableId: string): Promise<FieldPreview> {
+    const response = await axios.get(`${API_BASE}/${tableId}/columns/derive-repeated-fields`)
+    return response.data
+  },
+
+  async deriveRepeatedFields(tableId: string, labels: string[]): Promise<CustomerTableDetail & Pick<FieldPreview, 'changes'>> {
+    const response = await axios.post(`${API_BASE}/${tableId}/columns/derive-repeated-fields`, { labels })
     return response.data
   },
 
