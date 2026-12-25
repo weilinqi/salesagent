@@ -1,74 +1,128 @@
 import { useEffect, useState } from 'react'
-import type { GuideDemoTask } from '../../data/guideDemos'
+import type { GuideDemoTask, GuideDemoVisualFrame } from '../../data/guideDemos'
 
-export type GuideTaskCardView = 'static' | 'dynamic'
+function GuideScreenshot({ frame, alt, onError }: {
+  frame: GuideDemoVisualFrame; alt: string; onError: () => void
+}) {
+  const [size, setSize] = useState<{ width: number; height: number }>()
+  const [x, y, width, height] = frame.region || [0, 0, size?.width || 1, size?.height || 1]
+  const target = frame.highlight
+  const fraction = (value: number, total: number) => `${100 * value / total}%`
+  // Both the preview and its outline use the same source-pixel rectangle.
+  // Opening the link always shows the unmodified original file.
+  const fits = size && x + width <= size.width && y + height <= size.height
+  return (
+    <span className="relative block max-w-full overflow-hidden rounded-lg ring-1 ring-slate-200"
+      style={fits ? {
+        width: `min(${width}px, ${45 * width / height}vh)`, aspectRatio: `${width} / ${height}`,
+      } : undefined}>
+      <img src={frame.src} alt={alt} onError={onError}
+        onLoad={({ currentTarget }) => setSize({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight })}
+        className={fits ? 'absolute block h-auto max-w-none' : 'block max-h-[45vh] max-w-full'}
+        style={fits ? {
+          width: fraction(size.width, width), left: fraction(-x, width), top: fraction(-y, height),
+        } : undefined} />
+      {fits && target && (
+        <span aria-hidden="true" className="pointer-events-none absolute rounded-md outline outline-2 outline-offset-1 outline-orange-600"
+          style={{
+            left: fraction(target[0] - x, width), top: fraction(target[1] - y, height),
+            width: fraction(target[2], width), height: fraction(target[3], height),
+          }} />
+      )}
+    </span>
+  )
+}
 
-const STEP_DURATION = 2500
+type GuideLink = { title: string; open: () => void }
 
-export default function GuideTaskCard({ task, view = 'static' }: { task: GuideDemoTask; view?: GuideTaskCardView }) {
-  const [stepIndex, setStepIndex] = useState(0)
+export default function GuideTaskCard({ task, onWalk, previous, next }: {
+  task: GuideDemoTask
+  onWalk?: () => void
+  previous?: GuideLink
+  next?: GuideLink
+}) {
+  const [step, setStep] = useState(0)
   const [playing, setPlaying] = useState(false)
-  const lastIndex = Math.max(0, task.steps.length - 1)
-  const frame = task.visual?.frames[stepIndex]
-  const screenshot = frame?.src
+  const [broken, setBroken] = useState(false)
+  const frame = task.visual?.frames[step]
+  const last = task.steps.length - 1
+  const marked = frame?.highlight || frame?.src.startsWith('/guide/customers/')
+  const go = (index: number) => { setStep(index); setPlaying(false) }
 
-  useEffect(() => { setPlaying(false) }, [view])
-
+  useEffect(() => { setBroken(false) }, [step])
   useEffect(() => {
     if (!playing) return
-    if (stepIndex >= lastIndex) { setPlaying(false); return }
-    const timer = window.setTimeout(() => setStepIndex(current => Math.min(current + 1, lastIndex)), STEP_DURATION)
+    if (step === last) { setPlaying(false); return }
+    const timer = window.setTimeout(() => setStep(step + 1), Math.max(5000, task.steps[step].length * 200))
     return () => window.clearTimeout(timer)
-  }, [lastIndex, playing, stepIndex])
-
-  const togglePlayback = () => {
-    if (playing) { setPlaying(false); return }
-    if (stepIndex >= lastIndex) setStepIndex(0)
-    setPlaying(true)
-  }
+  }, [playing, step, task, last])
 
   return (
-    <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-100 p-4">
-        <h4 className="text-base font-bold text-slate-900">{task.title}</h4>
-        <p className="mt-1 text-xs leading-5 text-slate-600">{task.useCase}</p>
-        {task.prerequisite && <p className="mt-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900">操作前提：{task.prerequisite}</p>}
-      </div>
-
-      <div className="space-y-4 p-4">
-        <div aria-live="polite" className="rounded-lg border border-blue-100 bg-blue-50 p-3">
-          <p className="text-xs font-semibold text-blue-700">第 {stepIndex + 1} / {task.steps.length} 步</p>
-          <p className="mt-1 text-sm leading-6 text-slate-900">{task.steps[stepIndex]}</p>
+    <article>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex-1 basis-64">
+          <h3 className="text-xl font-bold text-slate-950">{task.title}</h3>
+          <p className="mt-1 text-sm leading-6 text-slate-600">{task.useCase}</p>
         </div>
-
-        {screenshot ? (
-          <div>
-            <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
-              <img src={screenshot} alt={`${task.title}：第 ${stepIndex + 1} 步的界面截图`} className="mx-auto block max-h-[36rem] max-w-full object-contain" />
-              {view === 'dynamic' && frame?.cursor && <span aria-hidden="true" className="pointer-events-none absolute z-10 text-3xl drop-shadow-md transition-all duration-700" style={{ left: frame.cursor.left, top: frame.cursor.top }}>↖</span>}
+        {onWalk && <button type="button" className="rounded-lg bg-blue-600 px-[1rem] py-2.5 text-sm font-semibold text-white hover:bg-blue-700" onClick={onWalk}>带我操作 →</button>}
+      </div>
+      {task.prerequisite && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{task.prerequisite}</p>}
+      <section className="mt-5 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        <div className="flex items-center gap-2 border-b border-slate-100 px-[1rem] py-3 sm:px-6">
+          <span className="mr-1 whitespace-nowrap text-sm font-semibold text-blue-700">第 {step + 1} / {task.steps.length} 步</span>
+          {task.steps.map((_, i) => <button key={i} aria-label={`第 ${i + 1} 步`} aria-current={step === i ? 'step' : undefined}
+            onClick={() => go(i)} className="min-w-2 flex-1 py-3">
+            <span className={`block h-1.5 rounded-full ${i <= step ? 'bg-blue-600' : 'bg-slate-200'}`} />
+          </button>)}
+          {last > 0 && <button className="ml-1 whitespace-nowrap text-sm text-blue-700 hover:underline" onClick={() => {
+            if (step === last) setStep(0)
+            setPlaying(!playing)
+          }}>{playing ? '暂停' : step === last ? '重新播放' : '自动播放'}</button>}
+        </div>
+        <div className="px-[1rem] py-[1rem] sm:px-6">
+          <p aria-live="polite" className="text-base font-semibold leading-7 text-slate-900">{task.steps[step]}</p>
+          {frame && !broken && (
+            <div className="mt-[1rem] rounded-xl bg-slate-50 px-2 py-[1rem] sm:px-5">
+              <a href={frame.src} target="_blank" rel="noreferrer" onClick={() => setPlaying(false)} aria-label="在新标签页查看大图"
+                className="group flex flex-col items-center gap-3">
+                <GuideScreenshot key={frame.src} frame={frame} alt={`${task.title}，第 ${step + 1} 步的操作位置`} onError={() => setBroken(true)} />
+                <span className="text-xs text-slate-600">{marked && '橙框标出操作位置 · '}<span className="text-blue-700 group-hover:underline">查看大图 ↗</span></span>
+              </a>
             </div>
-            <div className="mt-2 flex items-center justify-between gap-2 text-xs text-slate-500"><span>当前界面截图</span><a href={screenshot} target="_blank" rel="noreferrer" className="font-medium text-blue-700 hover:underline">查看原尺寸 ↗</a></div>
+          )}
+          <div className="mt-[1rem] flex flex-wrap items-center gap-2 text-sm">
+            {step === 0 && previous && <button type="button" onClick={previous.open} title={previous.title}
+              className="rounded-lg border border-blue-200 px-2 py-2 font-semibold text-blue-700 hover:bg-blue-50 sm:px-[1rem]">
+              <span aria-hidden="true">← </span>上一条说明
+            </button>}
+            {step > 0 && <button type="button" onClick={() => go(step - 1)}
+              className="rounded-lg border border-slate-300 px-2 py-2 sm:px-[1rem]">← 上一步</button>}
+            <div className="ml-auto flex flex-wrap justify-end gap-2">
+              {last > 0 && <button type="button" onClick={() => go(step === last ? 0 : step + 1)}
+                className={`rounded-lg px-2 py-2 font-semibold sm:px-[1rem] ${step === last && next
+                  ? 'border border-blue-200 text-blue-700 hover:bg-blue-50'
+                  : 'bg-blue-600 text-white hover:bg-blue-700'}`}>
+                {step === last ? '再看一遍' : '下一步 →'}
+              </button>}
+              {step === last && next && <button type="button" onClick={next.open} title={next.title}
+                className="rounded-lg bg-blue-600 px-2 py-2 font-semibold text-white hover:bg-blue-700 sm:px-[1rem]">
+                下一条说明<span aria-hidden="true"> →</span>
+              </button>}
+            </div>
           </div>
-        ) : (
-          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-sm text-slate-600">
-            本步骤暂缺经核对的界面截图，请按上面的操作文字在当前页面查看。
-          </div>
-        )}
-
-        <div className="flex flex-wrap gap-2" aria-label="切换说明步骤">
-          {task.steps.map((step, index) => <button key={`${task.id}-${index}`} type="button" onClick={() => { setPlaying(false); setStepIndex(index) }} aria-current={stepIndex === index ? 'step' : undefined} className={`rounded-lg border px-3 py-2 text-left text-xs ${stepIndex === index ? 'border-blue-300 bg-blue-50 font-semibold text-blue-800' : 'border-slate-200 text-slate-600 hover:border-blue-200'}`}>{index + 1}. {step}</button>)}
         </div>
-
-        <div className="flex items-center gap-2">
-          {view === 'static' ? <>
-            <button type="button" disabled={stepIndex === 0} onClick={() => setStepIndex(index => index - 1)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-40">上一步</button>
-            <button type="button" disabled={stepIndex >= lastIndex} onClick={() => setStepIndex(index => index + 1)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-40">下一步</button>
-          </> : <button type="button" onClick={togglePlayback} className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700">{playing ? '暂停' : stepIndex >= lastIndex ? '重新播放' : stepIndex > 0 ? '继续播放' : '播放动效'}</button>}
-          <span className="ml-auto text-xs text-slate-500">{view === 'dynamic' ? '按步骤自动切换与标注操作位置' : '逐步阅读'}</span>
-        </div>
-
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800"><span className="font-semibold">完成结果：</span>{task.result}</div>
-      </div>
+      </section>
+      <div className="mt-[1rem] rounded-xl bg-emerald-50 px-[1rem] py-3 text-sm leading-6 text-emerald-900"><strong className="mr-3">操作结果</strong>{task.result}</div>
+      {task.question && <details className="mt-3 rounded-xl border border-slate-200 bg-white px-[1rem] py-3 text-sm">
+        <summary className="cursor-pointer font-semibold text-slate-800">{task.question}</summary>
+        <p className="mt-2 leading-6 text-slate-600">{task.answer}</p>
+      </details>}
+      <details className="mt-3 rounded-xl border border-slate-200 bg-white px-[1rem] py-3 text-sm">
+        <summary className="cursor-pointer font-semibold text-slate-800">查看全部步骤</summary>
+        <ol>{task.steps.map((text, index) => <li key={index}>
+          <button className="mt-3 text-left leading-6 text-blue-700 hover:underline" onClick={e => { go(index); e.currentTarget.closest('article')?.scrollIntoView({ block: 'start' }) }}>{index + 1}. {text}</button>
+        </li>)}</ol>
+      </details>
     </article>
   )
 }

@@ -44,7 +44,7 @@ const fieldPlaceholders: Partial<Record<keyof PreparationProfile, string>> = {
   school: '例如：上海大学附属宝山外国语学校',
   grade: '例如：小学四年级，仅填写已知信息',
   subject: '例如：数学',
-  needs: '孩子目前的学习情况和想解决的问题',
+  needs: '可写所在区域和学习情况，例如住在美兰湖附近，英语阅读容易失分',
   history_summary: '记录之前的沟通内容、顾虑和反馈',
   current_progress: '例如：家长正在考虑，约定本周确认试听',
   product: '例如：数学，或五年级数学一对一',
@@ -139,7 +139,53 @@ function localSpinTopics(profile: PreparationProfile): PreparedTopic[] {
 type ResearchSource = { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string }
 type PriceEvidence = { price: string; snippet: string; title: string; url: string; date?: string }
 type PriceComparison = { aspect: string; entries: { slot: string; brand: string; evidence: PriceEvidence[] }[]; market_reference: PriceEvidence[]; organized?: string[]; notice: string }
-export type Background = { digest_version?: number; roles?: Record<string, string>; insights?: { title: string; summary: string; caveat?: string; sources: ResearchSource[] }[]; search_key?: string; gaps?: string[]; basic_background?: string; organization: string; overview?: { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string } | null; sources: { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string }[]; notice: string; checked_at?: string; price_comparison?: PriceComparison }
+type EducationSection = { title: string; scope: string; status: 'found' | 'empty' | 'failed' | 'pending'; source?: ResearchSource | null }
+export type Background = { education_scope?: string; education_sections?: EducationSection[]; digest_version?: number; roles?: Record<string, string>; insights?: { title: string; summary: string; caveat?: string; sources: ResearchSource[] }[]; search_key?: string; gaps?: string[]; basic_background?: string; organization: string; overview?: { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string } | null; sources: { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string }[]; notice: string; checked_at?: string; price_comparison?: PriceComparison }
+
+function sourceLabel(publisher = '') {
+  if (publisher.endsWith('.gov.cn') || publisher === '宝山区教育局') return '政府网站'
+  if (publisher.endsWith('.edu.cn') || publisher === 'school.bsedu.org.cn') return '教育网站'
+  return publisher === '学校官网' ? '学校官网' : '公开网页'
+}
+
+export function EducationResults({ background }: { background: Background }) {
+  const sections = background.education_sections || []
+  if (!sections.length) return null
+  const matches = sections.filter(section => section.source)
+  const empty = sections.filter(section => section.status === 'empty')
+  const pending = sections.filter(section => section.status === 'pending')
+  const failed = sections.filter(section => section.status === 'failed')
+  return <section aria-label="学校与区域考情" className="mt-3 rounded-xl border border-blue-100 bg-white p-16">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h4 className="font-semibold text-gray-900">学校与区域考情</h4>
+      <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
+        {sections.length} 个方向 · {matches.length} 项有来源
+      </span>
+    </div>
+    <p className="mt-2 text-sm text-slate-600">{background.education_scope}</p>
+    {matches.map(({ title, scope, source }) => source && <article key={title} className="mt-3 border-t border-slate-100 pt-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h5 className="text-sm font-semibold text-slate-900">{title}</h5>
+        <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{scope}</span>
+      </div>
+      <p className="mt-1 break-words text-sm leading-6 text-slate-700">{source.summary}</p>
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs leading-5">
+        <a href={source.url} target="_blank" rel="noreferrer" className="break-all text-blue-700 underline underline-offset-2">{source.title === source.summary ? '查看原文' : source.title} ↗</a>
+        <span className="break-all text-slate-500">{sourceLabel(source.publisher)} · {source.publisher} · {source.date?.replace(/\s+\d{2}:\d{2}:\d{2}$/, '') || '日期未提供'}</span>
+      </div>
+    </article>)}
+    {empty.length > 0 && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">
+      暂无可靠公开资料 · {empty.map(s => s.title).join('、')}
+    </p>}
+    {pending.length > 0 && <p role="status" className="mt-2 text-xs leading-5 text-blue-700">
+      正在检索 · {pending.map(s => s.title).join('、')}
+    </p>}
+    {failed.length > 0 && <p role="status" className="mt-2 text-xs leading-5 text-amber-800">
+      检索未完成 · {failed.map(s => s.title).join('、')}
+    </p>}
+    <p className="mt-2 text-xs leading-5 text-slate-500">以上为公开检索摘要，升学数据和政策请核对原文及适用年份。</p>
+  </section>
+}
 
 function fallbackPublicBackground(query: Record<string, string>): Background {
   const stageText = `${query.grade || ''} ${query.context || ''}`
@@ -283,7 +329,10 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const researchRequest = useRef<AbortController | null>(null)
   const [researchError, setResearchError] = useState('')
   const [manualQuery, setManualQuery] = useState('')
+  const [retry, setRetry] = useState(0)
+  const hasArea = /美兰湖|杨行|招商花园城|淞滨路|所在区域|上海市|浦东新区|(?:宝山|徐汇|黄浦|静安|长宁|普陀|虹口|杨浦|闵行|嘉定|金山|松江|青浦|奉贤|崇明)区|(?:罗店|月浦|淞南|大场|顾村|庙行|罗泾|高境)镇|吴淞街道/.test(profile.needs + ' ' + profile.extras)
   const canResearch = Boolean(
+    profile.grade.trim() || profile.subject.trim() || hasArea ||
     profile.school.trim() || profile.organization.trim() || manualQuery === publicQuery ||
     (trainingMode === 'price_objection' && (profile.price_brand_a.trim() || profile.price_brand_b.trim()))
   )
@@ -313,9 +362,9 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
             { signal: controller.signal, timeout: Math.min(remaining, 15000) })
           if (controller.signal.aborted) return
           setSearchProgress({ percent: job.progress, stage: job.stage })
-          if (job.status === 'running' && job.result && !previewShown) {
+          if (job.status === 'running' && job.result) {
             previewShown = true
-            setBackground(job.result)
+            setBackground(previous => JSON.stringify(previous) === JSON.stringify(job.result) ? previous : job.result!)
           }
           if (job.status === 'completed') {
             if (!job.result) throw new Error('Missing research result')
@@ -357,7 +406,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
       }
     }, 350)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [publicQuery, canResearch])
+  }, [publicQuery, canResearch, retry])
 
   /**
    * 用户自己搜知识库（内部资料）。
@@ -502,8 +551,12 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     <div id="sales-materials"  className="space-y-4">
 
     <div className="rounded-lg border p-3">
-      <h3 className="font-medium">外部公开资料</h3>
-      <p className="my-2 text-xs text-gray-600">{canResearch ? '检索在后台进行，可直接开始对练。生成 PDF 时只收录当时已有的资料。' : '填写学校或机构后自动检索。仅练习课程沟通时，可直接使用下方提问和话术。'}</p>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-medium">外部公开资料</h3>
+        {canResearch && !searching && <button type="button" onClick={() => setRetry(value => value + 1)}
+          disabled={starting} className="text-sm text-primary hover:underline">重新检索</button>}
+      </div>
+      <p className="my-2 text-xs text-gray-600">{canResearch ? '后台按 8 个方向检索，优先近三年资料。可直接对练，PDF 只收录生成时已有的结果。' : '填写学校、年级或学科即可自动检索。只知道地区时，可在场景描述中写明位置后整理资料。'}</p>
       {!canResearch && (profile.product || profile.grade || profile.subject) && <button type="button" className="mb-3 text-sm text-primary underline" onClick={() => setManualQuery(publicQuery)}>查找课程公开资料</button>}
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -559,7 +612,8 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         </div>
       )}
     </div>
-    {background && <div className="rounded-lg bg-gray-50 p-3 text-sm"><h3 className="font-medium">背景介绍：{background.organization}<span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-normal text-amber-700">外部网络 · 仅供参考</span></h3>{background.digest_version && background.overview && <div className="my-3 rounded bg-white p-3"><h4 className="font-medium">机构背景</h4><p className="mt-1">{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></div>}{!background.overview && background.basic_background && <p className="my-3 rounded bg-white p-3 text-gray-700">{background.basic_background}</p>}{background.digest_version ? background.insights?.length ? <ol className="list-decimal pl-5 space-y-4">{background.insights.map((item, i) => <li key={i}><h4 className="font-medium">{item.title}</h4><p className="mt-1">{item.summary}</p><ul className="mt-2 space-y-1 text-xs">{item.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><span className="text-gray-500"> · {source.date || '日期未提供'}</span></li>)}</ul></li>)}</ol> : <p className="text-gray-500">暂未整理出可核验的公开资料；上方已列出本次情景中的已知信息。</p> : <><div className="mb-3"><h4 className="font-medium">背景概况</h4>{background.overview ? <><p>{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></> : <p className="text-gray-500">暂未查到可靠的背景概况。</p>}</div><ol className="list-decimal pl-5 space-y-3">{background.sources.map((source, i) => <li key={i}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><p>{source.summary}</p><p className="text-xs text-gray-500">{source.topic} · {source.publisher} · {source.date || '日期未提供'}</p></li>)}</ol></>}{background.gaps?.filter(gap => /失败|超时|重试|未完成|不可用/.test(gap)).map((gap, i) => <p key={i} className="mt-2 text-amber-700">{gap}</p>)}<p className="mt-3 text-xs text-gray-500">信息可能不准确或存在时效差异，请仔细甄别，并以来源原文及机构最新公布的信息为准。</p>{background.checked_at && <p className="mt-2 text-xs text-gray-400">查询时间：{new Date(background.checked_at).toLocaleString()}</p>}</div>}
+    {background && <EducationResults background={background} />}
+    {background && (!background.education_sections?.length || !!background.insights?.length || background.gaps?.some(gap => /失败|超时|重试|未完成|不可用/.test(gap))) && <div className="rounded-lg bg-gray-50 p-3 text-sm"><h3 className="font-medium">{background.education_sections?.length ? '资料整理与补充参考' : '背景介绍：' + background.organization}<span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-normal text-amber-700">外部网络 · 仅供参考</span></h3>{!background.education_sections?.length && background.digest_version && background.overview && <div className="my-3 rounded bg-white p-3"><h4 className="font-medium">机构背景</h4><p className="mt-1">{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></div>}{!background.education_sections?.length && !background.overview && background.basic_background && <p className="my-3 rounded bg-white p-3 text-gray-700">{background.basic_background}</p>}{background.digest_version ? background.insights?.length ? <ol className="list-decimal pl-5 space-y-4">{background.insights.map((item, i) => <li key={i}><h4 className="font-medium">{item.title}</h4><p className="mt-1">{item.summary}</p><ul className="mt-2 space-y-1 text-xs">{item.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><span className="text-gray-500"> · {source.date || '日期未提供'}</span></li>)}</ul></li>)}</ol> : <p className="text-gray-500">暂无补充摘要，请核对已填写的信息及可用来源。</p> : <><div className="mb-3"><h4 className="font-medium">背景概况</h4>{background.overview ? <><p>{background.overview.summary}</p><a href={background.overview.url} target="_blank" rel="noreferrer" className="text-primary underline">来源：{background.overview.title}</a></> : <p className="text-gray-500">暂未查到可靠的背景概况。</p>}</div><ol className="list-decimal pl-5 space-y-3">{background.sources.map((source, i) => <li key={i}><a href={source.url} target="_blank" rel="noreferrer" className="text-primary underline">{source.title}</a><p>{source.summary}</p><p className="text-xs text-gray-500">{source.topic} · {source.publisher} · {source.date || '日期未提供'}</p></li>)}</ol></>}{background.gaps?.filter(gap => /失败|超时|重试|未完成|不可用/.test(gap)).map((gap, i) => <p key={i} className="mt-2 text-amber-700">{gap}</p>)}<p className="mt-3 text-xs text-gray-500">信息可能不准确或存在时效差异，请仔细甄别，并以来源原文及机构最新公布的信息为准。</p>{background.checked_at && <p className="mt-2 text-xs text-gray-400">查询时间：{new Date(background.checked_at).toLocaleString()}</p>}</div>}
     {trainingMode === 'price_objection' && priceComparison && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
       <h4 className="font-medium text-amber-900">价格资料分别检索</h4>
       <p className="mt-1 text-xs text-amber-800">比较方面：{profile.price_comparison_aspect || '未填写'}。以下只统计已返回的公开来源，具体价格仍需核对原文和日期。</p>

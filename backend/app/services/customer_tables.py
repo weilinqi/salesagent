@@ -426,61 +426,71 @@ def _extract_repeated_field_values(value: str) -> dict[str, str]:
     return fields
 
 
-def find_repeated_field_candidates(
-    columns: list[dict[str, Any]], data_rows: list[list[str]]
-) -> list[dict[str, Any]]:
-    """Find high-confidence repeated labelled fragments suitable for new columns.
+def _field_targets(columns):
+    targets = {}
+    for column in columns:
+        names = {_normalized_field_name(str(column.get(key) or "")) for key in ("source_header", "label")}
+        for name in names:
+            if name:
+                targets.setdefault(name, []).append(column)
+    return targets
 
-    Only fields repeated in at least three non-empty records and 40% of the
-    source column are returned. This avoids treating one-off prose as a table
-    schema change.
-    """
-    existing_names = {
-        _normalized_field_name(str(column.get("source_header") or column.get("label") or ""))
-        for column in columns
-    }
-    selected_names = set(existing_names)
-    candidates: list[dict[str, Any]] = []
+
+def find_repeated_field_candidates(
+    columns: list[dict[str, Any]], data_rows: list[list[str]], *, manual: bool = False
+) -> list[dict[str, Any]]:
+    """Let users review sparse fields and fill a unique existing target on request."""
+    min_rows = 2 if manual else MIN_REPEATED_FIELD_ROWS
+    existing = _field_targets(columns)
+    # Manual scans combine the same label across source columns. Automatic
+    # inference still evaluates coverage independently for each source.
+    buckets: dict[tuple[int, str], dict[str, Any]] = {}
     for source_index, column in enumerate(columns):
         values = [row[source_index] if source_index < len(row) else "" for row in data_rows]
         nonempty_count = sum(bool(value.strip()) for value in values)
-        if nonempty_count < MIN_REPEATED_FIELD_ROWS:
+        if not manual and nonempty_count < min_rows:
             continue
-        by_name: dict[str, dict[str, Any]] = {}
         for row_index, value in enumerate(values):
             for label, extracted in _extract_repeated_field_values(value).items():
                 normalized = _normalized_field_name(label)
-                if not normalized or normalized in existing_names:
+                targets = existing.get(normalized, [])
+                if not normalized or (targets and (not manual or len(targets) > 1 or targets[0] is column)):
                     continue
-                item = by_name.setdefault(label, {"values": [""] * len(data_rows), "count": 0})
-                if not item["values"][row_index]:
-                    item["values"][row_index] = extracted
-                    item["count"] += 1
-        for label, item in by_name.items():
-            normalized = _normalized_field_name(label)
-            coverage = item["count"] / nonempty_count
-            if (
-                item["count"] < MIN_REPEATED_FIELD_ROWS
-                or coverage < MIN_REPEATED_FIELD_COVERAGE
-                or normalized in selected_names
-            ):
-                continue
-            semantic_type, confidence = infer_column_type(label, item["values"])
-            candidates.append({
-                "label": label,
-                "source_index": source_index,
-                "source_label": column.get("label") or column.get("source_header") or "原始记录",
-                "values": item["values"],
-                "semantic_type": semantic_type,
-                "confidence": max(0.8, round(confidence, 3)),
-                "coverage": coverage,
-            })
-            selected_names.add(normalized)
+                bucket = buckets.setdefault((-1 if manual else source_index, normalized), {
+                    "label": label, "values": {}, "sources": {}, "nonempty": nonempty_count,
+                })
+                bucket["sources"][source_index] = column.get("label") or column.get("source_header") or "原始记录"
+                previous = bucket["values"].setdefault(row_index, extracted)
+                if previous != extracted:
+                    # Do not choose between conflicting values in a single row.
+                    bucket["values"][row_index] = ""
+
+    candidates = []
+    selected_names = set()
+    for (_, normalized), item in buckets.items():
+        count = sum(bool(value) for value in item["values"].values())
+        coverage = count / (len(data_rows) if manual else item["nonempty"])
+        if (count < min_rows or normalized in selected_names
+                or (not manual and coverage < MIN_REPEATED_FIELD_COVERAGE)):
+            continue
+        values = [item["values"].get(i, "") for i in range(len(data_rows))]
+        semantic_type, confidence = infer_column_type(item["label"], values)
+        candidates.append({
+            "label": item["label"],
+            "source_index": next(iter(item["sources"])),
+            "target_column_key": existing[normalized][0]["key"] if normalized in existing else "",
+            "source_label": "、".join(item["sources"].values()),
+            "values": values,
+            "semantic_type": semantic_type,
+            "confidence": max(0.8, round(confidence, 3)),
+            "coverage": coverage,
+        })
+        selected_names.add(normalized)
     return candidates
 
 
 def find_repeated_uncertain_field_candidates(
-    columns: list[dict[str, Any]], row_uncertainties: list[list[dict[str, Any]]]
+    columns: list[dict[str, Any]], row_uncertainties: list[list[dict[str, Any]]], *, manual: bool = False
 ) -> list[dict[str, Any]]:
     """Promote repeated labels in unresolved review cards into editable columns.
 
@@ -490,12 +500,8 @@ def find_repeated_uncertain_field_candidates(
     same conservative rule applies: three rows and 40% of rows containing a
     pending item.
     """
-    existing_columns: dict[str, list[dict[str, Any]]] = {}
-    for column in columns:
-        names = {_normalized_field_name(str(name or "")) for name in (column.get("source_header"), column.get("label"))}
-        for normalized in names:
-            if normalized:
-                existing_columns.setdefault(normalized, []).append(column)
+    min_rows = 2 if manual else MIN_REPEATED_FIELD_ROWS
+    existing_columns = _field_targets(columns)
     buckets: dict[str, dict[str, Any]] = {}
     eligible_rows = 0
     ignored_labels = {"未确认内容", "内容", "文本", "备用信息"}
@@ -537,13 +543,13 @@ def find_repeated_uncertain_field_candidates(
         if has_pending_item:
             eligible_rows += 1
 
-    if eligible_rows < MIN_REPEATED_FIELD_ROWS:
+    if eligible_rows < min_rows:
         return []
 
     candidates: list[dict[str, Any]] = []
     for normalized, bucket in buckets.items():
         coverage = bucket["count"] / eligible_rows
-        if bucket["count"] < MIN_REPEATED_FIELD_ROWS or coverage < MIN_REPEATED_FIELD_COVERAGE:
+        if bucket["count"] < min_rows or (not manual and coverage < MIN_REPEATED_FIELD_COVERAGE):
             continue
         semantic_type, confidence = infer_column_type(bucket["label"], bucket["values"])
         candidates.append({

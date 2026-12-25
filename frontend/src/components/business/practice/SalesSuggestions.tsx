@@ -69,6 +69,8 @@ export default function SalesSuggestions({ profile, background, onItems, trainin
   reportItems.current = onItems
   useEffect(() => { reportItems.current?.(items.map(item => item.speech)) }, [items])
   const history = useRef<SuggestionItem[]>([])
+  // Refresh once when school evidence arrives, without restarting for the later digest.
+  const evidenceKey = JSON.stringify(background?.education_sections?.filter(s => s.source) || [])
   const payload = JSON.stringify({ training_mode: trainingMode, profile })
   useEffect(() => {
     const controller = new AbortController()
@@ -96,7 +98,7 @@ export default function SalesSuggestions({ profile, background, onItems, trainin
       }
     }, attempt === 1 ? 650 : 0)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [payload, attempt])
+  }, [payload, attempt, evidenceKey])
   return <section aria-label="场景参考话术" className="space-y-3 pt-4">
     <h3 className="font-medium text-gray-900">这个场景，可以怎么聊</h3>
     {busy && <p role="status" className="text-sm text-gray-500">正在准备场景话术…</p>}

@@ -18,3 +18,4 @@ require('./practiceConsistency.test.cjs')
 
 require('./audioPause.test.cjs')
 require('./defaultVoice.test.cjs')
+require('./guide.test.cjs')

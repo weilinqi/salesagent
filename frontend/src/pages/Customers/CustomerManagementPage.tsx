@@ -2,11 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { FormEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import customerTableApi from '../../api/customerTables'
+import FieldOrganizer from '../../components/business/customers/FieldOrganizer'
 import FollowUpArchive from '../../components/business/customers/FollowUpArchive'
 import PendingReviewTable from '../../components/business/customers/PendingReviewTable'
 import type { PreparationProfile } from '../../components/business/practice/CustomerPreparation'
 import type {
   CustomerColumn,
+  CustomerMatch,
+  FieldPreview,
   CustomerRow,
   CustomerTableDetail,
   CustomerTableSummary,
@@ -14,6 +17,11 @@ import type {
 } from '../../api/customerTables'
 
 const PAGE_SIZE = 5
+const MATCH_LABELS: Record<CustomerMatch, string> = {
+  contains: '包含', exact: '完全匹配', empty: '为空', nonempty: '不为空', duplicate: '重复值',
+}
+const emptyFilter = { columnKey: '', match: 'contains' as CustomerMatch, search: '' }
+
 
 const TYPE_LABELS: Record<string, string> = {
   phone: '电话', email: '邮箱', date: '日期', datetime: '时间',
@@ -196,7 +204,13 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
   const [detail, setDetail] = useState<CustomerTableDetail | null>(null)
   const [page, setPage] = useState(1)
   const [searchInput, setSearchInput] = useState('')
-  const [appliedSearch, setAppliedSearch] = useState('')
+  const [filter, setFilter] = useState(emptyFilter)
+  const { columnKey, match, search } = filter
+  const acceptsText = match === 'contains' || match === 'exact'
+  const hasFilter = !!search || !acceptsText
+  const [addingRow, setAddingRow] = useState(false)
+  const [lastAddedRow, setLastAddedRow] = useState('')
+  const focusRowId = useRef<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [tableLoading, setTableLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -215,7 +229,8 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
   const dataHeaderRef = useRef<HTMLTableRowElement>(null)
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set())
   const [bulkAction, setBulkAction] = useState<'confirm' | 'delete' | null>(null)
-  const [derivingFields, setDerivingFields] = useState(false)
+  const [organizedLabel, setOrganizedLabel] = useState('')
+  const [showOrganizer, setShowOrganizer] = useState(false)
   const [isSelectionMode, setIsSelectionMode] = useState(false)
   const [customColumnWidths, setCustomColumnWidths] = useState<Record<string, number>>({})
   const [customRowHeights, setCustomRowHeights] = useState<Record<string, number>>({})
@@ -241,17 +256,19 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
     setTableLoading(true)
     setError('')
     try {
-      const data = await customerTableApi.getTable(selectedId, page, PAGE_SIZE, appliedSearch)
+      const data = await customerTableApi.getTable(selectedId, page, PAGE_SIZE, filter.search, false, filter.columnKey, filter.match)
       if (generation !== tableLoadGeneration.current) return
       setDetail(data)
+      if (data.page !== page) setPage(data.page)
     } catch (requestError: any) {
       if (generation !== tableLoadGeneration.current) return
-      setError(requestError?.response?.data?.detail || requestError?.message || '加载客户表格失败')
-      setDetail(null)
+      const message = requestError?.response?.data?.detail
+      setError(typeof message === 'string' ? message : '加载客户表格失败，请重新搜索或切换表格。')
+      setDetail(current => current?.id === selectedId ? current : null)
     } finally {
       if (generation === tableLoadGeneration.current) setTableLoading(false)
     }
-  }, [selectedId, page, appliedSearch])
+  }, [selectedId, page, filter])
 
   useEffect(() => {
     let active = true
@@ -271,24 +288,38 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
     return () => { tableLoadGeneration.current++ }
   }, [loadSelectedTable])
 
-  useEffect(() => { setShowPendingReview(false) }, [selectedId])
+  useEffect(() => {
+    setShowPendingReview(false)
+    setOrganizedLabel('')
+    setShowOrganizer(false)
+    focusRowId.current = null
+  }, [selectedId])
+
+  useLayoutEffect(() => {
+    if (tableLoading || !focusRowId.current) return
+    const cell = dataRowRefs.current.get(focusRowId.current)?.querySelector('textarea')
+    if (!cell) return
+    focusRowId.current = null
+    cell.scrollIntoView({ block: 'center', inline: 'nearest' })
+    cell.focus({ preventScroll: true })
+  }, [detail, tableLoading])
   useEffect(() => {
     if (showPendingReview) pendingReviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [showPendingReview])
 
   useEffect(() => {
     setSelectedRowIds(new Set())
-  }, [selectedId, page, appliedSearch])
+  }, [selectedId, page, filter])
 
   useEffect(() => {
     setSelectedRowIds(new Set())
     setIsSelectionMode(false)
-  }, [selectedId, appliedSearch])
+  }, [selectedId, filter])
 
   useEffect(() => {
     setCustomColumnWidths({})
     setCustomRowHeights({})
-  }, [selectedId, page, appliedSearch])
+  }, [selectedId, page, filter])
 
   const updateRowInState = (updated: CustomerRow) => {
     const previousRow = detail?.rows.find(row => row.id === updated.id)
@@ -323,7 +354,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
       setSelectedId(imported.id)
       setDetail(imported)
       setPage(1)
-      setAppliedSearch('')
+      setFilter({ ...emptyFilter })
       setSearchInput('')
       const derivedLabels = imported.columns.filter(column => column.derived_from).map(column => column.label)
       const importedTables = imported.imported_tables || [imported]
@@ -344,6 +375,8 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
       const updated = await customerTableApi.updateRow(selectedId, row.id, { cells: { [columnKey]: value }, expected_cells: { [columnKey]: expected } })
       setError('')
       updateRowInState(updated)
+      if (showOrganizer) setShowOrganizer(false)
+      if (hasFilter) setFilter(current => ({ ...current }))
     } catch (requestError: any) {
       const latest = requestError?.response?.data?.detail?.current
       if (requestError?.response?.status === 409 && typeof latest === 'string') {
@@ -470,18 +503,24 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
   }
 
   const handleAddRow = async () => {
-    if (!selectedId) return
+    if (!selectedId || !detail || addingRow) return
+    setAddingRow(true)
+    setError('')
+    setShowOrganizer(false)
     try {
-      await customerTableApi.addRow(selectedId)
-      const targetPage = Math.max(1, Math.ceil(((detail?.total || 0) + 1) / PAGE_SIZE))
-      const refreshed = await customerTableApi.getTable(selectedId, targetPage, PAGE_SIZE, '')
-      setAppliedSearch('')
+      const row = await customerTableApi.addRow(selectedId)
+      setLastAddedRow(row.id)
+      focusRowId.current = row.id
       setSearchInput('')
-      setPage(targetPage)
-      setDetail(refreshed)
-      await loadTableList()
+      setFilter({ ...emptyFilter })
+      setPage(Math.ceil((detail.row_count + 1) / PAGE_SIZE))
+      setNotice(`已在表尾新增第 ${row.position} 行，填写后离开单元格即可保存。`)
+      setTables(current => current.map(table => table.id === selectedId
+        ? { ...table, row_count: table.row_count + 1 } : table))
     } catch (requestError: any) {
-      setError(requestError?.response?.data?.detail || requestError?.message || '新增客户记录失败')
+      setError(requestError?.response?.data?.detail || requestError?.message || '新增行失败')
+    } finally {
+      setAddingRow(false)
     }
   }
 
@@ -490,42 +529,27 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
     const label = window.prompt('请输入新列名称')?.trim()
     if (!label) return
     try {
-      const updated = await customerTableApi.addColumn(selectedId, label)
-      setPage(1)
-      setDetail(updated)
+      await customerTableApi.addColumn(selectedId, label)
+      setShowOrganizer(false)
+      await loadSelectedTable()
       await loadTableList()
     } catch (requestError: any) {
       setError(requestError?.response?.data?.detail || requestError?.message || '新增列失败')
     }
   }
 
-  const handleDeriveRepeatedFields = async () => {
-    if (!selectedId || derivingFields) return
-    const existingKeys = new Set(detail?.columns.map(column => column.key) || [])
-    const previousPending = detail?.uncertain_count || 0
-    setDerivingFields(true)
-    setError('')
-    try {
-      const updated = await customerTableApi.deriveRepeatedFields(selectedId)
-      const derivedLabels = updated.columns
-        .filter(column => !existingKeys.has(column.key) && column.derived_from)
-        .map(column => column.label)
-      setDetail(updated)
-      setPage(1)
-      setAppliedSearch('')
-      setSearchInput('')
-      await loadTableList()
-      setNotice(derivedLabels.length > 0
-        ? `已识别并新增独立列：${derivedLabels.join('、')}。`
-        : updated.uncertain_count < previousPending
-          ? `已归入已有列并修正重复提示，待确认内容减少 ${previousPending - updated.uncertain_count} 项。`
-          : '已检查整张表：重复字段达到 40% 且至少出现 3 条时会自动归列；已有列会直接复用，格式有问题的内容仍需确认。')
-    } catch (requestError: any) {
-      setError(requestError?.response?.data?.detail || requestError?.message || '整理重复字段失败')
-    } finally {
-      setDerivingFields(false)
-    }
+  const handleOrganized = (changes: FieldPreview['changes']) => {
+    setOrganizedLabel(changes[0]?.target || '')
+    setShowOrganizer(false)
+    setFilter({ ...emptyFilter })
+    setSearchInput('')
+    setPage(1)
+    const filled = changes.reduce((sum, item) => sum + item.filled, 0)
+    const reviewed = changes.reduce((sum, item) => sum + item.reviewed, 0)
+    setNotice(`已整理「${changes.map(item => item.target).join('、')}」，填入 ${filled} 格，确认 ${reviewed} 项。原文已保留。`)
+    void loadTableList().catch(() => setError('字段已整理，表格列表刷新失败。'))
   }
+
   const handleRenameColumn = async (column: CustomerColumn) => {
     if (!selectedId) return
     const label = window.prompt('修改列名', column.label)?.trim()
@@ -546,6 +570,9 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
       await customerTableApi.deleteTable(selectedId)
       setDetail(null)
       setSelectedId(null)
+      setPage(1)
+      setSearchInput('')
+      setFilter({ ...emptyFilter })
       await loadTableList()
       setNotice('客户表格已删除。')
     } catch (requestError: any) {
@@ -553,10 +580,17 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
     }
   }
 
+  const applyFilter = (key: string, mode: CustomerMatch, value: string) => {
+    const nextSearch = mode === 'contains' || mode === 'exact' ? value : ''
+    setSearchInput(nextSearch)
+    setFilter({ columnKey: key, match: mode, search: nextSearch.trim() })
+    setPage(1)
+    setNotice('')
+  }
+
   const handleSearch = (event: FormEvent) => {
     event.preventDefault()
-    setPage(1)
-    setAppliedSearch(searchInput.trim())
+    applyFilter(columnKey, match, searchInput)
   }
 
   const totalPages = useMemo(
@@ -586,6 +620,20 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
       customColumnWidths[column.key] || columnWidth(column, detail?.rows || []),
     ]),
   ), [customColumnWidths, detail?.rows, visibleColumns])
+
+  useLayoutEffect(() => {
+    if (!columnKey || tableLoading || !hasFilter) return
+    const index = visibleColumns.findIndex(column => column.key === columnKey)
+    const header = dataHeaderRef.current?.cells[index]
+    const container = dataTableRef.current?.parentElement
+    if (header && container) {
+      const bounds = header.getBoundingClientRect()
+      const viewport = container.getBoundingClientRect()
+      if (bounds.left < viewport.left || bounds.right > viewport.right) {
+        container.scrollLeft += bounds.left - viewport.left
+      }
+    }
+  }, [columnKey, hasFilter, tableLoading, visibleColumns])
 
   const pendingColumnWidth = (detail?.rows || []).some(row => visiblePendingItems(row, detail?.columns || []).length > 0)
     ? 192 : detail?.uncertain_count ? 168 : 104
@@ -691,7 +739,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
             {selectionTrainingMode && <button type="button" onClick={() => returnToPractice()} className="rounded-xl border border-gray-300 bg-white px-5 py-3 text-base font-medium text-gray-700 hover:bg-gray-50">返回对练准备</button>}
             <button
               type="button"
-              onClick={() => setShowFollowUpArchive(true)}
+              data-guide="archive" onClick={() => setShowFollowUpArchive(true)}
               className="inline-flex items-center gap-2 rounded-xl border border-primary bg-white px-5 py-3 text-base font-semibold text-primary shadow-sm transition hover:bg-blue-50"
             >
               <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -708,7 +756,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
             />
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              data-guide="upload" onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
               className="inline-flex items-center gap-2 rounded-xl bg-primary px-6 py-3 text-base font-semibold text-white shadow-md shadow-primary/20 transition hover:bg-primary/90 disabled:cursor-wait disabled:opacity-60"
             >
@@ -762,15 +810,17 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                   </p>
                 )}
               </div>
-              <div className="flex gap-2 overflow-x-auto pb-1">
+              <div data-guide="tables" className="flex gap-2 overflow-x-auto pb-1">
                 {tables.map(table => (
                   <button
                     key={table.id}
+                    disabled={addingRow}
                     type="button"
                     onClick={() => {
                       setSelectedId(table.id)
+                      setNotice('')
                       setPage(1)
-                      setAppliedSearch('')
+                      setFilter({ ...emptyFilter })
                       setSearchInput('')
                     }}
                     className={`min-w-[12rem] rounded-lg border px-4 py-3 text-left transition ${
@@ -793,7 +843,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
               </div>
             </section>
 
-            {detail && (
+            {detail && detail.id === selectedId && (
               <section className="overflow-hidden rounded-xl bg-white shadow-sm">
                 <div className="border-b border-gray-200 p-4">
                   <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
@@ -815,20 +865,21 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                       </p>
                     </div>
                     {!showPendingReview && <div className="flex flex-wrap gap-2">
-                      <button type="button" onClick={() => { void handleAddRow() }} className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
-                        新增记录
+                      <button type="button" data-guide="row" onClick={() => { void handleAddRow() }} disabled={addingRow || tableLoading || !!bulkAction}
+                        className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50">
+                        {addingRow ? '正在新增…' : '新增行'}
                       </button>
-                      <button type="button" onClick={() => { void handleAddColumn() }} className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                      <button type="button" data-guide="column" onClick={() => { void handleAddColumn() }} className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
                         新增列
                       </button>
                       <button
                         type="button"
-                        onClick={() => { void handleDeriveRepeatedFields() }}
-                        disabled={derivingFields}
-                        title="识别多条记录中反复出现的“字段名：内容”，例如“到店日期：5/12”"
+                        data-guide="organizer" onClick={() => setShowOrganizer(open => !open)}
+                        aria-expanded={showOrganizer}
+                        title="查看各列重复值，或把多行出现的字段提取到独立列"
                         className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-800 hover:bg-violet-100 disabled:cursor-wait disabled:opacity-60"
                       >
-                        {derivingFields ? '正在整理…' : '整理重复字段'}
+                        整理重复字段
                       </button>
                       <button
                         type="button"
@@ -873,27 +924,57 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                     </div>}
                   </div>
 
-                  {!showPendingReview && <form onSubmit={handleSearch} className="mt-4 flex flex-col gap-2 sm:flex-row">
-                    <input
-                      type="search"
-                      value={searchInput}
-                      onChange={event => setSearchInput(event.target.value)}
-                      placeholder="搜索当前表格中的任意内容…"
-                      className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  {!showPendingReview && showOrganizer && (
+                    <FieldOrganizer key={detail.id} tableId={detail.id}
+                      onClose={() => setShowOrganizer(false)}
+                      onApply={handleOrganized}
+                      onDuplicates={key => {
+                        setShowOrganizer(false)
+                        applyFilter(key, 'duplicate', '')
+                      }}
                     />
-                    <div className="flex gap-2">
-                      <button type="submit" className="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800">搜索</button>
-                      {appliedSearch && (
-                        <button
-                          type="button"
-                          onClick={() => { setSearchInput(''); setAppliedSearch(''); setPage(1) }}
-                          className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
-                        >
+                  )}
+                  {!showPendingReview && <>
+                    <form data-guide="filters" onSubmit={handleSearch} className="mt-4 flex flex-wrap gap-2">
+                      <select aria-label="筛选列" value={columnKey}
+                        onChange={event => {
+                          const key = event.target.value
+                          applyFilter(key, !key && !acceptsText ? 'contains' : match, searchInput)
+                        }}
+                        className="max-w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm sm:max-w-56">
+                        <option value="">全部列</option>
+                        {detail.columns.map(col => <option key={col.key} value={col.key}>{col.label}</option>)}
+                      </select>
+                      <select aria-label="匹配方式" value={match}
+                        onChange={event => applyFilter(columnKey, event.target.value as CustomerMatch, searchInput)}
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
+                        {Object.entries(MATCH_LABELS).map(([key, label]) => (
+                          <option key={key} value={key} disabled={!columnKey && key !== 'contains' && key !== 'exact'}>{label}</option>
+                        ))}
+                      </select>
+                      {acceptsText && <>
+                        <input type="search" maxLength={200} value={searchInput} data-guide="query" aria-label="搜索客户"
+                          onChange={event => {
+                            const value = event.target.value
+                            if (!value && search) applyFilter(columnKey, match, '')
+                            else setSearchInput(value)
+                          }}
+                          placeholder={match === 'exact' ? '输入完整的单元格内容' : '搜索整张表，多个关键词用空格分隔'}
+                          className="min-w-0 flex-1 basis-56 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        />
+                        <button data-guide="submit" type="submit" className="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800">搜索</button>
+                      </>}
+                      {(columnKey || searchInput || hasFilter || match !== 'contains') && (
+                        <button type="button" data-guide="clear" onClick={() => applyFilter('', 'contains', '')}
+                          className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
                           清除
                         </button>
                       )}
-                    </div>
-                  </form>}
+                    </form>
+                    {hasFilter && <p role="status" className="mt-2 break-words text-sm text-primary">
+                      {tableLoading ? '正在筛选…' : `${detail.columns.find(col => col.key === columnKey)?.label || '全部列'} · ${MATCH_LABELS[match]}${search ? `「${search}」` : ''} · 匹配 ${detail.total} / ${detail.row_count} 条${match === 'duplicate' ? '，相同值已排在一起' : ''}`}
+                    </p>}
+                  </>}
 
                   {!showPendingReview && isSelectionMode && (
                     <div className="mt-4 flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between">
@@ -985,7 +1066,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                     </div>
 
                     <div className="min-w-0 flex-1 overflow-x-auto">
-                      <table ref={dataTableRef} style={{ width: `${dataTableWidth}px` }} className="table-fixed border-collapse text-left">
+                      <table data-guide="grid" ref={dataTableRef} style={{ width: `${dataTableWidth}px` }} className="table-fixed border-collapse text-left">
                         <colgroup>
                           {visibleColumns.map(column => (
                             <col key={column.key} style={{ width: `${visibleColumnWidths.get(column.key) || 160}px` }} />
@@ -994,10 +1075,10 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                           <col style={{ width: '6rem' }} />
                         </colgroup>
                         <thead className="sticky top-0 z-10 bg-gray-100">
-                          <tr ref={dataHeaderRef} className="h-16">
+                          <tr data-guide="headers" ref={dataHeaderRef} className="h-16">
                             {visibleColumns.map(column => (
-                              <th key={column.key} className="relative border-b border-r border-gray-300 px-3 py-2 align-top">
-                                <button type="button" onClick={() => { void handleRenameColumn(column) }} className="block w-full break-words pr-3 text-left text-sm font-semibold leading-5 text-gray-800 hover:text-primary" title="点击修改列名">
+                              <th key={column.key} data-guide={column.key === visibleColumns[visibleColumns.length - 1]?.key ? 'last-column' : undefined} className="relative border-b border-r border-gray-300 px-3 py-2 align-top">
+                                <button type="button" data-guide={organizedLabel === column.label ? 'organized' : undefined} onClick={() => { void handleRenameColumn(column) }} className="block w-full break-words pr-3 text-left text-sm font-semibold leading-5 text-gray-800 hover:text-primary" title="点击修改列名">
                                   {column.label}
                                 </button>
                                 <div className="mt-1 text-[11px] font-normal text-gray-500">
@@ -1016,7 +1097,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                             <th aria-label="待确认内容" title="需要人工确认的内容" className="border-b border-r border-gray-300 bg-amber-100 px-3 py-2 text-left text-xs font-semibold text-amber-900">
                               <div className="flex w-full items-center justify-between gap-4">
                                 <span className="whitespace-nowrap">待确认内容</span>
-                                {detail.uncertain_count > 0 && <button type="button" aria-label="定位待确认内容" onClick={() => setShowPendingReview(true)} className="shrink-0 rounded border border-black bg-white px-3 py-1 text-amber-950 hover:bg-amber-50">定位</button>}
+                                {detail.uncertain_count > 0 && <button type="button" data-guide="locate" aria-label="定位待确认内容" onClick={() => setShowPendingReview(true)} className="shrink-0 rounded border border-black bg-white px-3 py-1 text-amber-950 hover:bg-amber-50">定位</button>}
                               </div>
                             </th>
                             <th className="border-b border-gray-300 px-3 py-2 text-center text-xs font-semibold text-gray-500">操作</th>
@@ -1024,13 +1105,14 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                         </thead>
                         <tbody>
                           {detail.rows.length === 0 ? (
-                            <tr><td colSpan={visibleColumns.length + 2} className="h-32 px-4 py-12 text-center text-sm text-gray-500">{appliedSearch ? '没有匹配的客户记录。' : '这张表格暂时没有客户记录。'}</td></tr>
+                            <tr><td colSpan={visibleColumns.length + 2} className="h-32 px-4 py-12 text-center text-sm text-gray-500">{hasFilter ? '没有匹配的客户记录。' : '这张表格暂时没有客户记录。'}</td></tr>
                           ) : detail.rows.map(row => {
                             const unresolved = visiblePendingItems(row, detail.columns)
                             const selected = selectedRowIds.has(row.id)
                             return (
                               <tr
                                 key={row.id}
+                                data-guide={row.id === lastAddedRow ? 'new-row' : undefined}
                                 ref={node => {
                                   if (node) dataRowRefs.current.set(row.id, node)
                                   else dataRowRefs.current.delete(row.id)
@@ -1041,7 +1123,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                                 {visibleColumns.map(column => {
                                   const uncertain = unresolved.find(item => item.column_key === column.key)
                                   return (
-                                    <td key={column.key} className="border-r border-gray-300 p-0 align-top">
+                                    <td key={column.key} className={`border-r border-gray-300 p-0 align-top ${columnKey === column.key && hasFilter ? 'bg-blue-50' : ''}`}>
                                       <EditableCell value={row.cells[column.key] || ''} uncertain={uncertain} rowHeight={customRowHeights[row.id] || 64} onSave={(value, expected) => handleSaveCell(row, column.key, value, expected)} />
                                     </td>
                                   )

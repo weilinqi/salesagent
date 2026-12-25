@@ -1,7 +1,6 @@
 """Customer management API with dynamic, per-upload table schemas."""
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime, timedelta
 from pathlib import PureWindowsPath
@@ -23,6 +22,7 @@ from app.services.preparation import PreparationProfile
 from app.services.sales_material import MaterialBackground
 from app.services.sales_participants import customer_name_from_columns, is_salesperson_column
 from app.services.customer_import import complete_imported_table
+from app.services.customer_search import MatchMode, duplicate_counts, filter_rows
 from app.services.customer_tables import (
     ALLOWED_TYPES,
     MAX_COLUMNS,
@@ -112,6 +112,24 @@ class RowUpdateRequest(BaseModel):
     confirm_keys: list[str] = Field(default_factory=list)
     confirm_items: list[ConfirmItemRequest] = Field(default_factory=list, max_length=100)
     confirm_all: bool = False
+
+
+class FieldChange(BaseModel):
+    label: str
+    source: str
+    target: str
+    new_column: bool
+    filled: int = 0
+    reviewed: int = 0
+    skipped: int = 0
+
+
+class FieldSelection(BaseModel):
+    labels: list[str] = Field(min_length=1, max_length=MAX_COLUMNS)
+
+
+class OrganizationResult(CustomerTableDetail):
+    changes: list[FieldChange]
 
 
 class AddColumnRequest(BaseModel):
@@ -264,7 +282,8 @@ def _row_response(row: CustomerTableRow, uncertain_items: Optional[list[dict[str
     )
 
 
-def _detail(table: CustomerTable, page: int, page_size: int, search: str = "", pending_only: bool = False) -> CustomerTableDetail:
+def _detail(table: CustomerTable, page: int, page_size: int, search: str = "", pending_only: bool = False,
+            column_key: str = "", match: MatchMode = "contains") -> CustomerTableDetail:
     rows = list(table.rows)
     columns_by_key = {str(column.get("key")): column for column in (table.columns or [])}
 
@@ -275,12 +294,11 @@ def _detail(table: CustomerTable, page: int, page_size: int, search: str = "", p
     if pending_only:
         # Filter before pagination, preserving original order and row numbers.
         rows = [row for row in rows if pending_items(row)]
-    needle = search.strip().casefold()
-    if needle:
-        rows = [row for row in rows if needle in json.dumps(row.cells or {}, ensure_ascii=False).casefold()]
+    if (column_key or match in ("empty", "nonempty", "duplicate")) and column_key not in columns_by_key:
+        raise HTTPException(status_code=422, detail="请选择有效的筛选列")
+    rows = filter_rows(rows, columns_by_key, search, column_key, match, pending_items)
     total = len(rows)
-    if pending_only:
-        page = min(page, max(1, (total + page_size - 1) // page_size))
+    page = min(page, max(1, (total + page_size - 1) // page_size))
     start = (page - 1) * page_size
     selected = rows[start:start + page_size]
     return CustomerTableDetail(
@@ -424,29 +442,40 @@ def _archive_date_boundary(value: Optional[str], label: str, is_end: bool = Fals
     return parsed + timedelta(days=1) if is_end and len(value) == 10 else parsed
 
 
-def _organize_repeated_table_fields(table: CustomerTable) -> bool:
+def _organize_repeated_table_fields(
+    table: CustomerTable, *, preview: bool = False, labels: Optional[set[str]] = None,
+    report: Optional[list[FieldChange]] = None,
+) -> bool:
     """Move repeated missing fields into columns without changing user values."""
     columns = list(table.columns or [])
     rows = list(table.rows)
+    manual = preview or labels is not None
     candidates = find_repeated_field_candidates(columns, [
         [normalize_text((row.cells or {}).get(str(column.get("key")))) for column in columns]
         for row in rows
-    ])
+    ], manual=manual)
     # Merge the scans: some rows have only labelled text and others only cards.
     # Reconciling cards must not omit the rows that had no review card.
-    pending = find_repeated_uncertain_field_candidates(columns, [list(row.uncertain or []) for row in rows])
+    pending = find_repeated_uncertain_field_candidates(
+        columns, [list(row.uncertain or []) for row in rows], manual=manual,
+    )
     extracted = {_normalized_field_name(candidate["label"]): candidate for candidate in candidates}
     for candidate in pending:
         other = extracted.get(_normalized_field_name(candidate["label"]))
         if other:
+            candidate["source_label"] += "、" + other["source_label"]
             candidate["values"] = [pending_value or text_value for pending_value, text_value in zip(candidate["values"], other["values"])]
     pending_names = {_normalized_field_name(candidate["label"]) for candidate in pending}
     candidates = [candidate for candidate in candidates if _normalized_field_name(candidate["label"]) not in pending_names] + pending
     changed = False
     for candidate in candidates:
+        if labels is not None and candidate["label"] not in labels:
+            continue
         key = str(candidate.get("target_column_key") or "")
         if not key:
-            if len(columns) >= MAX_COLUMNS:
+            if not preview and len(columns) >= MAX_COLUMNS:
+                if manual:
+                    raise HTTPException(status_code=422, detail=f"单张表最多支持 {MAX_COLUMNS} 列，请减少所选字段")
                 continue
             key = f"col_{uuid.uuid4().hex[:12]}"
             columns.append({
@@ -456,6 +485,8 @@ def _organize_repeated_table_fields(table: CustomerTable) -> bool:
             })
             changed = True
         target = next(column for column in columns if column["key"] == key)
+        change = FieldChange(label=candidate["label"], source=candidate["source_label"],
+                             target=target["label"], new_column=not candidate.get("target_column_key"))
         for row, value in zip(rows, candidate["values"]):
             if not value:
                 continue
@@ -464,12 +495,15 @@ def _organize_repeated_table_fields(table: CustomerTable) -> bool:
             current = normalize_text(cells.get(key))
             manually_cleared = key in cells and not current and bool(normalize_text(originals.get(key)))
             if manually_cleared or (current and current != value):
+                change.skipped += 1
                 continue
-            if cells.get(key) != value:
-                cells[key] = value
-                row.cells = cells
-                changed = True
-            if key not in originals:
+            if not current:
+                change.filled += 1
+                if not preview:
+                    cells[key] = value
+                    row.cells = cells
+                    changed = True
+            if not preview and key not in originals and (not manual or not current):
                 originals[key] = value
                 row.original_cells = originals
                 changed = True
@@ -487,11 +521,14 @@ def _organize_repeated_table_fields(table: CustomerTable) -> bool:
                         updated["reason"] = issue
                     else:
                         updated["reviewed"] = True
+                        change.reviewed += 1
                 reviewed_items.append(updated)
-            if reviewed_items != (row.uncertain or []):
+            if not preview and reviewed_items != (row.uncertain or []):
                 row.uncertain = reviewed_items
                 changed = True
-    if columns != (table.columns or []):
+        if report is not None and (change.filled or change.reviewed):
+            report.append(change)
+    if not preview and columns != (table.columns or []):
         table.columns = columns
     return changed
 
@@ -786,12 +823,15 @@ async def get_customer_table(
     page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=200),
     search: str = Query("", max_length=200),
     pending_only: bool = Query(False),
+    column_key: str = Query("", max_length=100),
+    match: MatchMode = Query("contains"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     table = _owned_table(db, table_id, current_user.id)
     _refresh_legacy_table_schema(db, table)
-    return _detail(table, page=page, page_size=page_size, search=search, pending_only=pending_only)
+    return _detail(table, page=page, page_size=page_size, search=search,
+                   pending_only=pending_only, column_key=column_key, match=match)
 
 
 @router.get("/{table_id}/rows/{row_id}/practice-profile")
@@ -943,16 +983,46 @@ async def add_customer_column(
     return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
 
 
-@router.post("/{table_id}/columns/derive-repeated-fields", response_model=CustomerTableDetail)
-async def derive_repeated_customer_fields(
+@router.get("/{table_id}/columns/derive-repeated-fields")
+async def preview_repeated_customer_fields(
     table_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Run the same repairs as automatic table loading, including old cards."""
     table = _owned_table(db, table_id, current_user.id)
-    _refresh_legacy_table_schema(db, table)
-    return _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
+    changes: list[FieldChange] = []
+    _organize_repeated_table_fields(table, preview=True, report=changes)
+    duplicates = []
+    for column in table.columns or []:
+        counts = duplicate_counts(table.rows, column)
+        if counts:
+            duplicates.append({"key": column["key"], "label": column["label"],
+                               "groups": len(counts), "rows": sum(counts.values())})
+    return {"changes": changes, "duplicates": duplicates}
+
+
+@router.post("/{table_id}/columns/derive-repeated-fields", response_model=OrganizationResult)
+async def derive_repeated_customer_fields(
+    table_id: str,
+    payload: Optional[FieldSelection] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    table = _owned_table(db, table_id, current_user.id)
+    changes: list[FieldChange] = []
+    if payload is None:
+        # Older clients request the conservative automatic pass.
+        _refresh_legacy_table_schema(db, table)
+    else:
+        labels = set(payload.labels)
+        _organize_repeated_table_fields(table, labels=labels, report=changes)
+        if {item.label for item in changes} != labels:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="可整理的字段已变化，请重新扫描")
+        db.commit()
+        db.refresh(table)
+    detail = _detail(table, page=1, page_size=DEFAULT_PAGE_SIZE)
+    return OrganizationResult(**detail.model_dump(), changes=changes)
 
 
 @router.patch("/{table_id}/columns/{column_key}", response_model=CustomerTableSummary)
