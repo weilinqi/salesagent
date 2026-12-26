@@ -12,13 +12,17 @@ import { useState, useEffect, useRef } from 'react'
 import api, { createKnowledgeMonitor, initialKnowledgeState } from '../../api/knowledge'
 import type { SearchResult, SearchMode, WebSearchResult } from '../../api/knowledge'
 
+import { MethodCard } from '../../components/business/practice/MethodPractice'
+import type { Method } from '../../api/methods'
+
 const KnowledgeBasePage = () => {
+  const [method, setMethod] = useState<Method>()
   const [activeTab, setActiveTab] = useState('search')
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<SearchResult[]>([])
   const [isSearching, setIsSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
-  const [searchMode, setSearchMode] = useState<SearchMode>('auto')
+  const [searchMode, setSearchMode] = useState<SearchMode>('local')
   const [webResults, setWebResults] = useState<WebSearchResult[]>([])
   const [searchNotices, setSearchNotices] = useState<string[]>([])
   const [hasSearched, setHasSearched] = useState(false)
@@ -57,6 +61,7 @@ const KnowledgeBasePage = () => {
     searchRequest.current?.abort()
     const controller = new AbortController()
     searchRequest.current = controller
+    setMethod(undefined)
     setIsSearching(true)
     setSearchError(null)
     setSearchResults([])
@@ -68,7 +73,8 @@ const KnowledgeBasePage = () => {
       if (controller.signal.aborted) return
       setSearchResults(response.results || [])
       setWebResults(response.web_results || [])
-      setSearchNotices(response.notices || [])
+      setMethod(response.method)
+      setSearchNotices([...(response.notices || []), ...(response.privacy_notice ? [response.privacy_notice] : [])])
     } catch (error: any) {
       if (controller.signal.aborted) return
       console.error('Search failed:', error)
@@ -118,7 +124,7 @@ const KnowledgeBasePage = () => {
           maxLength={500}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="输入关键词搜索知识库..."
+          placeholder="输入家长原话、你的回复或知识关键词"
           className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/20"
           onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
         />
@@ -131,6 +137,7 @@ const KnowledgeBasePage = () => {
         </button>
       </div>
 
+      {method && <MethodCard key={method.reply} method={method} />}
       {searchNotices.map((notice) => (
         <p key={notice} role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p>
       ))}

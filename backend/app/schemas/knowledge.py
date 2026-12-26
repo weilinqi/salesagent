@@ -56,7 +56,7 @@ class DocumentResponse(DocumentBase):
 class KnowledgeSearchRequest(BaseModel):
     """Schema for knowledge base search request."""
     query: str = Field(..., min_length=1, max_length=500, description="Search query text")
-    mode: Literal['local', 'auto', 'web'] = 'auto'
+    mode: Literal['local', 'auto', 'web'] = 'local'
     top_k: int = Field(default=5, description="Number of results to return", ge=1, le=20)
     source_filter: Optional[str] = Field(None, description="Filter by source")
     category: Optional[str] = Field(None, description="Filter by category (spin, solution_selling, etc.)")
@@ -101,6 +101,9 @@ class KnowledgeSearchResponse(BaseModel):
     route_reason: str = Field(default='', description="路由判断理由，便于排查")
     forbidden_web: bool = Field(default=False, description="是否因涉及第三方评价而被禁止联网")
     trace: List[str] = Field(default_factory=list, description="每一步的耗时与决策")
+    # 五本书方法建议：一句可复制的回复 + 一个追问 + 方法出处（知识库搜索直接发起专项对练）
+    method: Optional[Dict] = Field(default=None, description="推荐书籍方法与可直接使用的一句回复、下一步追问")
+    privacy_notice: str = Field(default='', description="粘贴对话未联网/已脱敏等隐私提示")
 
 
 class KnowledgeIngestRequest(BaseModel):

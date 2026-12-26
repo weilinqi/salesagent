@@ -43,6 +43,7 @@ class GuidanceState(TypedDict, total=False):
     search_attempted: bool
     last_search_query: str
     known_facts: str
+    method_block: str
     preparation_background: list[dict[str, str]]
 
 
@@ -122,7 +123,7 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
             "将本轮对方新提供的信息加入已知事实，并从待了解中移除已回答项。即使本轮没有新事实，也要结合销售员刚才的提问或回应，调整焦点、下一步和提醒，不能原样重复上一轮。"
             "请为对方表达的真实顾虑给一个短、具体、可立即照做的提醒；没有明显问题就给正向下一步。"
             "话术必须首先直接回应对方最近一句话提出的问题或顾虑，结合上下文和开练前信息使用已确认的班型、需求、时间等，不能把客户已确认的信息再次问一遍，也不能转去重复安排无关事项。"
-            "话术以30至45字为宜，最多60字。先回应当前问题，最多问一个问题，句子完整。顾问目标不能当成客户已同意的安排。"
+            "话术以30至45字为宜，最多60字。script仅回应当前问题，唯一的追问单独写在follow_up，明确拒绝时留空。顾问目标不能当成客户已同意的安排。"
             "客户只问难度时先解释怎么判断基础，避免直接推试听。咨询某学科不代表该科薄弱。"
             "不得输出占位符、虚构过往经历、费用、优惠、测评、时间、地址、退费规则或效果承诺。"
             "所有建议栏位都遵守这些限制。未知内容可问清客户需求，不代替机构作出安排。"
@@ -133,10 +134,12 @@ def _coach_prompt(state: GuidanceState) -> list[dict[str, str]]:
                "follow_up": "承接已确认的上次进度，了解变化，双方同意后再约下一步。"
               }.get(training_mode, "")
             + price_mode_rules +
-            "最终只输出JSON：{script, phase, focus, parent_facts:[...], unknowns:[...], next_step, reminder}。"
+            "【方法选择】会给出优先参考的销售书籍和方法；请优先采用其中一本书的方法，并在 book 输出书名、reason 输出不超过30字的理由。"
+            "最终只输出JSON：{script, follow_up, reason, book, phase, focus, parent_facts:[...], unknowns:[...], next_step, reminder}。"
+            "follow_up为基于对方最新一句话的一个追问（客户可直接回答，不超过30字）；script为建议回复；reason为选择该方法的原因（不超过30字）。"
             "focus为客户当前关注点，next_step为具体动作，reminder为风险提示，各不超过25字，避免重复。parent_facts和unknowns必须反映完整近期对话，不得丢弃仍有效的已知事实。references只能来自工具结果或传入的上一轮已核实资料。phase取Situation/Problem/Implication/Need-payoff之一。"
         )},
-        {"role": "user", "content": f"这是第 {state.get('round_number', 0)} 轮完整对话。\n当前训练模式：{training_mode}\n当前阶段：{state.get('phase', 'discovery')}\n价格比较资料：{json.dumps(price_context, ensure_ascii=False) if price_context else '无'}\n开练前背景资料：{json.dumps(preparation_background, ensure_ascii=False) if preparation_background else '无'}\n上一轮侧栏：{json.dumps(previous_summary, ensure_ascii=False)}\n上次检索主题：{state.get('last_search_query') or '无'}\n\n{state.get('known_facts') or '【已知事实】暂无'}\n\n最近对话：\n{state['transcript']}\n已核实资料：\n{facts}"},
+        {"role": "user", "content": f"这是第 {state.get('round_number', 0)} 轮完整对话。\n当前训练模式：{training_mode}\n当前阶段：{state.get('phase', 'discovery')}\n价格比较资料：{json.dumps(price_context, ensure_ascii=False) if price_context else '无'}\n开练前背景资料：{json.dumps(preparation_background, ensure_ascii=False) if preparation_background else '无'}\n上一轮侧栏：{json.dumps(previous_summary, ensure_ascii=False)}\n上次检索主题：{state.get('last_search_query') or '无'}\n\n{state.get('known_facts') or '【已知事实】暂无'}\n\n{state.get('method_block') or '【方法选择】暂无'}\n\n最近对话：\n{state['transcript']}\n已核实资料：\n{facts}"},
     ]
 
 
@@ -221,8 +224,10 @@ _builder.add_edge("search", "analyze")
 _graph = _builder.compile()
 
 
-def _normalize(result: dict[str, Any], training_mode: str = "full") -> dict[str, Any]:
+def _normalize(result: dict[str, Any], training_mode: str = "full",
+               method: dict[str, Any] | None = None) -> dict[str, Any]:
     draft = result.get("draft") or {}
+    method = method or {}
     refs = result.get("references") or []
     facts = draft.get("parent_facts") if isinstance(draft.get("parent_facts"), list) else []
     unknowns = draft.get("unknowns") if isinstance(draft.get("unknowns"), list) else []
@@ -236,7 +241,7 @@ def _normalize(result: dict[str, Any], training_mode: str = "full") -> dict[str,
         "unknowns": [str(item)[:100] for item in unknowns[:6]],
         "next_step": str(draft.get("next_step") or ("先确认客户说贵是比较预算、竞品还是价值不清楚" if price_mode else "用开放问题了解对方最关心的目标"))[:120],
         "reminder": str(draft.get("reminder") or ("不要直接降价或虚构优惠，先问清和什么相比、怎么收费" if price_mode else "先回应对方的顾虑，再追问具体影响"))[:120],
-        "script": _customer_facing_script(draft.get("script"), training_mode),
+        "script": _customer_facing_script(draft.get("script"), training_mode) or str(method.get("reply") or ""),
         "references": clean_refs,
         "not_found": bool(result.get("search_attempted")) and not clean_refs,
         "searched": bool(result.get("search_attempted")),
@@ -247,6 +252,16 @@ def _normalize(result: dict[str, Any], training_mode: str = "full") -> dict[str,
     }
     for key in ("focus", "next_step", "reminder"):
         normalized[key] = _advice(draft.get(key), 40) if draft.get(key) else normalized[key]
+    normalized["book"] = str(method.get("book_title") or "")
+    normalized["reason"] = _advice(draft.get("reason"), 40) or str(method.get("why") or "")
+    follow_up = _customer_facing_script(draft.get("follow_up"), training_mode)
+    normalized["follow_up"] = follow_up if follow_up.endswith(("?", "？")) else str(method.get("question") or "")
+    if method and not method.get("question"):
+        normalized.update(script=method["reply"], follow_up="", reason=method["why"],
+                          next_step="记录意愿，暂停主动联系", reminder="不再追问")
+    elif method and normalized["script"].endswith(("?", "？")):
+        normalized["follow_up"] = normalized["script"]
+        normalized["script"] = method["reply"]
     return normalized
 
 
@@ -323,20 +338,37 @@ async def update_guidance(session_id: str, context: list[dict[str, Any]] | None 
             preparation=preparation, deal_state=deal_state, ledger_text=ledger_text,
         )
 
-        result = await _graph.ainvoke({
-                                        "transcript": transcript,
-                                        "phase": phase,
-                                        "training_mode": training_mode,
-                                        "price_context": price_context,
-                                        "round_number": round_number,
-                                        "previous_guidance": previous,
-                                        "references": previous.get("references", []),
-                                        "last_search_query": previous.get("last_search_query", ""),
-                                        "known_facts": known_facts_text,
-                                        "preparation_background": preparation_background,
-                                    },
-                                      config={"recursion_limit": 5})
-        guidance = _normalize(result, training_mode)
+        from app.services import books as book_methods
+        latest_parent_text = next(
+            (_clean_text(row.get("content")) for row in reversed(context)
+             if row.get("role") in ("ai", "assistant")),
+            "",
+        )
+        recent_parents = [_clean_text(row.get("content")) for row in recent
+                          if row.get("role") in ("ai", "assistant")]
+        method_profile = {**preparation, "extras": " ".join([
+            str(preparation.get("extras") or ""), *recent_parents[-4:-1]
+        ])}
+        method_ctx = book_methods.guidance_context(latest_parent_text, mode=training_mode, profile=method_profile)
+
+        try:
+            result = await _graph.ainvoke({
+                "transcript": transcript,
+                "phase": phase,
+                "training_mode": training_mode,
+                "price_context": price_context,
+                "round_number": round_number,
+                "previous_guidance": previous,
+                "references": previous.get("references", []),
+                "last_search_query": previous.get("last_search_query", ""),
+                "known_facts": known_facts_text,
+                "preparation_background": preparation_background,
+                "method_block": method_ctx["prompt_block"],
+            }, config={"recursion_limit": 5})
+        except Exception:
+            logger.warning("实时教练暂不可用，使用本轮方法建议", exc_info=True)
+            result = {"round_number": len([row for row in context if row.get("role") == "user"])}
+        guidance = _normalize(result, training_mode, method_ctx["method"])
         latest_reply = next((row for row in reversed(context)
                              if row.get("role") in ("ai", "assistant")), {})
         guidance["reply_id"] = latest_reply.get("id", "")

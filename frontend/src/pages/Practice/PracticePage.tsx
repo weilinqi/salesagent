@@ -86,7 +86,7 @@ function saveProfileHistory(userId: string | undefined, profile: PreparationProf
 const PracticePage = () => {
   const navigate = useNavigate()
   const location = useLocation()
-  const routeState = location.state as (PracticeSessionContext & { showModuleSelection?: boolean; selectionReturn?: { trainingMode: 'full' | 'rejection' | 'price_objection'; draft?: Partial<PreparationProfile> } }) | null
+  const routeState = location.state as (PracticeSessionContext & { showModuleSelection?: boolean; selectionReturn?: { trainingMode: 'full' | 'rejection' | 'price_objection' | 'follow_up'; draft?: Partial<PreparationProfile> } }) | null
   const showModuleSelection = routeState?.showModuleSelection === true
   const previous = showModuleSelection ? null : routeState
   const autoSelectedEntry = useRef<string | null>(null)

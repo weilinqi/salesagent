@@ -195,7 +195,12 @@ export default function FollowUpArchive({ onBack, initialTableId = '' }: { onBac
                 <td className="px-5 py-4"><p className="font-medium text-gray-900">{item.customer_name}</p><p className="mt-1 text-xs text-gray-500">{item.phone || '未填写联系电话'}</p></td>
                 <td className="px-4 py-4 text-gray-700"><p>{item.grade ? `${item.grade} 级` : '等级未填写'}</p><p className="mt-1 text-xs text-gray-500">{item.subject || '学科／需求未填写'}</p></td>
                 <td className="px-4 py-4 text-gray-600">{item.source_table}</td>
-                <td className="px-4 py-4"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${memo ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>{memo ? `已完成 ${item.follow_up_count} 次回访对练` : '暂无回访记录'}</span><p className="mt-1 text-xs text-gray-500">{dateLabel(item.last_follow_up_at)}</p></td>
+                <td className="px-4 py-4"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${memo ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>{memo ? `已完成 ${item.follow_up_count} 次回访对练` : '暂无回访记录'}</span><p className="mt-1 text-xs text-gray-500">{dateLabel(item.last_follow_up_at)}</p>
+                  {item.advice && <details className="mt-2 text-xs leading-5">
+                    <summary className="cursor-pointer text-blue-700">{item.advice.is_renewal ? '续费' : '跟进'}建议 · {item.advice.book_title}</summary>
+                    <p>{item.advice.next_action}</p><p>{item.advice.next_contact}</p>
+                  </details>}
+                </td>
                 <td className="px-5 py-4 text-right"><button type="button" data-guide="archive-pdf" onClick={() => void openPdf(item)} disabled={opening === key} className={`rounded-lg px-3 py-2 text-xs font-medium text-white disabled:opacity-60 ${memo ? 'bg-primary hover:bg-blue-700' : 'bg-amber-600 hover:bg-amber-700'}`}>{opening === key ? '正在生成…' : memo ? '查看回访纪要 PDF' : '查看回访建议 PDF'}</button></td>
               </tr>
             })}

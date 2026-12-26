@@ -32,7 +32,10 @@ interface StageDetail {
   suggestion?: string  // 改进建议
 }
 
+import { ReviewTurns } from '../../components/business/practice/MethodPractice'
+
 interface ReportData {
+  method_turns?: import('../../api/methods').ReviewTurn[]
   session_id: string
   overall_score: number
   situation_score: number
@@ -139,6 +142,7 @@ export default function ReportPage() {
           <p className="text-gray-600">基于SPIN方法论的专业反馈</p>
         </div>
 
+        <ReviewTurns turns={report.method_turns} />
         {/* 总体评分 */}
         <div className="bg-white rounded-2xl shadow-sm p-8 mb-6">
           <div className="mb-6 text-center">

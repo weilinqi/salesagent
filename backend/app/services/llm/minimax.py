@@ -6,6 +6,7 @@ import base64
 import json
 from typing import Optional, AsyncIterator
 import httpx
+from app.services.books import masked_messages
 from app.services.minimax_http import tls_context
 from copy import copy
 from .minimax_fallback import (
@@ -815,7 +816,7 @@ class MiniMaxService:
 
         payload = {
             "model": model,
-            "messages": messages,
+            "messages": masked_messages(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -895,7 +896,7 @@ class MiniMaxService:
 
         payload = {
             "model": model,
-            "messages": messages,
+            "messages": masked_messages(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
@@ -971,7 +972,7 @@ class MiniMaxService:
 
         payload = {
             "model": model,
-            "messages": messages,
+            "messages": masked_messages(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,

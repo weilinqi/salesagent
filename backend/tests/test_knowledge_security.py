@@ -193,6 +193,18 @@ class KnowledgeRouteTests(unittest.TestCase):
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("private", response.text)
 
+    def test_dialogue_stays_local_and_drill_is_masked(self):
+        web = AsyncMock(return_value=[])
+        with patch.object(knowledge, "search_via_mcp", web), patch.object(self.vectors, "search", return_value=[]) as local:
+            response = self.client.post("/api/v1/knowledge/search", headers=self.headers("reader"),
+                                        json={"query": "家长：没看到进步，别家还便宜，13800138000", "mode": "auto"})
+            self.assertEqual(response.status_code, 200)
+            method = response.json()["method"]
+            self.assertEqual(method["book_id"], "customer_success")
+            self.assertNotIn("13800138000", method["scenario"])
+            self.assertNotIn("13800138000", str(local.call_args))
+            web.assert_not_awaited()
+
     def test_network_search_is_authenticated_and_does_not_touch_local_vectors(self):
         web = AsyncMock(return_value=[{'title': 'Official', 'url': 'https://example.com', 'snippet': 'Evidence'}])
         with patch.object(knowledge, 'search_via_mcp', web), patch.object(self.vectors, 'search') as local:

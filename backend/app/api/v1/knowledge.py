@@ -193,6 +193,19 @@ async def _search(query: str, top_k: int = 5, source_filter: str | None = None,
 
 @router.post("/search", response_model=KnowledgeSearchResponse)
 async def search_knowledge(request: KnowledgeSearchRequest):
+    from app.services import books as book_methods
+
+    # 隐私：员工粘贴的家长对话默认不进入联网搜索；调用外部检索/模型前先脱敏
+    privacy_notice = ""
+    effective_mode = request.mode
+    if request.mode == 'auto' and book_methods.looks_like_pasted_dialogue(request.query):
+        effective_mode = 'local'
+        privacy_notice = '粘贴的家长对话默认只在内部知识库检索，不进入联网搜索。'
+    safe_query = book_methods.mask_personal(request.query)
+    if safe_query != request.query:
+        privacy_notice = (privacy_notice + ' 已对手机号、邮箱等个人信息脱敏后再检索。').strip()
+    effective_request = request.model_copy(update={'query': safe_query, 'mode': effective_mode})
+
     async def semantic(req):
         return await _search(req.query, req.top_k * 5, req.source_filter, req.category)
 
@@ -202,10 +215,15 @@ async def search_knowledge(request: KnowledgeSearchRequest):
 
     try:
         from app.services.search_router import route_search
-        response = await route_search(request, semantic, lexical, search_via_mcp)
+        response = await route_search(effective_request, semantic, lexical, search_via_mcp)
     except RuntimeError:
         raise HTTPException(status_code=503, detail="Knowledge search is temporarily unavailable") from None
     response['results'] = [_search_result(row) for row in response['results']]
+    response['query'] = request.query
+    # 五本书方法：按家长原话/销售回复识别诉求，匹配对应书籍，给出可复制回复与追问
+    response['method'] = book_methods.suggestion(request.query)
+    response['method']['scenario'] = safe_query[:300]
+    response['privacy_notice'] = privacy_notice
     return KnowledgeSearchResponse(**response)
 
 
