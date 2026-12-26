@@ -112,3 +112,29 @@ test('all training modes can start without a school when their other required fi
     assert.equal(starts[0].school, '', trainingMode)
   }
 })
+
+
+test('student follow-up displays imported facts, accepts just course and goal, and keeps edits', async () => {
+  const h = harness(), starts = []
+  const Page = h.load('components/business/practice/CustomerPreparation').default
+  const props = { trainingMode: 'follow_up', starting: false,
+    initialProfile: { customer_name: '小禾家长', student_name: '小禾', grade: '八年级', school: '示例中学',
+      current_progress: '等反馈', history_summary: '家长有顾虑；周末再谈' },
+    onStart: async profile => starts.push(profile) }
+  const render = () => h.render(() => Page(props))
+  const field = label => nodes(render()).find(n => n.props['aria-label'] === label).props
+  assert.equal(field('客户姓名').value, '小禾家长')
+  assert.equal(field('学校').value, '示例中学')
+  assert.equal(field('学段／年级').value, '八年级')
+  assert.equal(field('历史沟通摘要').value, '家长有顾虑；周末再谈')
+  assert.equal(field('当前进度').value, '等反馈')
+  field('拟推荐课程或服务').onChange({ target: { value: '数学课' } })
+  field('本次回访目标').onChange({ target: { value: '了解学习情况' } })
+  field('当前进度').onChange({ target: { value: '已反馈' } })
+  const start = nodes(render()).find(n => n.type === 'button' && text(n) === '开始回访对练')
+  assert.equal(start.props.disabled, false)
+  await start.props.onClick()
+  assert.equal(starts[0].history_summary, '家长有顾虑；周末再谈')
+  assert.equal(starts[0].current_progress, '已反馈')
+  assert.equal(starts[0].student_name, '小禾')
+})

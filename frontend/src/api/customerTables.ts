@@ -87,6 +87,12 @@ export interface BatchDeleteResponse {
   remaining_rows: number
 }
 
+export interface RowDetails {
+  contact_hint?: string
+  full_history?: string
+  pending_labels?: string[]
+}
+
 export interface FollowUpArchiveItem {
   advice?: { is_renewal: boolean; book_title: string; next_action: string; next_contact: string }
   table_id: string
@@ -170,7 +176,7 @@ const api = {
   },
 
   async getPracticeProfile(tableId: string, rowId: string, signal: AbortSignal) {
-    const { data } = await axios.get<{ table_name: string; profile: import('../components/business/practice/CustomerPreparation').PreparationProfile }>(
+    const { data } = await axios.get<RowDetails & { table_name: string; profile: import('../components/business/practice/CustomerPreparation').PreparationProfile }>(
       `${API_BASE}/${tableId}/rows/${rowId}/practice-profile`, { signal })
     return data
   },

@@ -11,7 +11,7 @@ import { useNavigate, useLocation } from 'react-router-dom'
 import { usePracticeStore } from '../../stores/practiceStore'
 import { useAuth } from '../../contexts/AuthContext'
 import { RoleConfig, PracticeSessionContext, PreparedTopic } from '../../api/practice'
-import customerTableApi from '../../api/customerTables'
+import customerTableApi, { type RowDetails } from '../../api/customerTables'
 import type { CustomerRowRef } from '../../components/business/practice/CustomerPicker'
 
 import VoiceSelector, { VOICE_OPTIONS } from '../../components/business/practice/VoiceSelector'
@@ -102,6 +102,7 @@ const PracticePage = () => {
   const followUpRow = previous?.userContext?.follow_up_source as CustomerRowRef | undefined
   const entryRow = followUpRow || (previous?.userContext?.customer_table_source as CustomerRowRef | undefined)
   const initialRow = previous?.customerContext?.preparation ? entryRow : undefined
+  const [rowDetails, setRowDetails] = useState<RowDetails>()
   const [customerRow, setCustomerRow] = useState<CustomerRowRef | undefined>(initialRow)
   const [draftOrigin, setDraftOrigin] = useState<'table' | 'manual' | 'history'>(initialRow ? 'table' : 'manual')
   const draftBeforeTable = useRef<{ profile: Partial<PreparationProfile>; origin: 'manual' | 'history' } | null>(null)
@@ -217,6 +218,7 @@ const PracticePage = () => {
     setLoadingRow(false)
     setDraft(profile)
     setCustomerRow(row)
+    setRowDetails(undefined)
     setDraftOrigin(origin)
     setShowProfileHistory(false)
     setStartError(null)
@@ -228,6 +230,11 @@ const PracticePage = () => {
     const controller = new AbortController()
     loadRequest.current = controller
     setLoadingRow(true)
+    setFollowUpBackground(null)
+    setCustomerRow(undefined)
+    setRowDetails(undefined)
+    setFollowUpArchiveUrl('')
+    archiveRequest.current?.abort()
     setStartError(null)
     try {
       const data = await customerTableApi.getPracticeProfile(row.tableId, row.rowId, controller.signal)
@@ -235,12 +242,15 @@ const PracticePage = () => {
         const profile = previous?.selectionReturn?.draft
           ? { ...previous.selectionReturn.draft, ...Object.fromEntries(Object.entries(data.profile).filter(([, value]) => value.trim())) }
           : data.profile
-        changeDraft(profile, 'table', { ...row, tableName: data.table_name })
+        // 回访表中的机构可能是校区或公司，不能作为孩子的就读学校。
+        const selected = isFollowUp ? { ...profile, organization: profile.school || '' } : profile
+        changeDraft(selected, 'table', { ...row, tableName: data.table_name })
+        setRowDetails({ contact_hint: data.contact_hint, full_history: data.full_history, pending_labels: data.pending_labels })
       }
     } catch {
       if (!controller.signal.aborted) {
+        changeDraft(previous?.selectionReturn?.draft || {}, 'manual')
         setStartError('客户表格读取失败，请重新选择记录。')
-        setLoadingRow(false)
       }
     }
   }
@@ -497,6 +507,18 @@ const PracticePage = () => {
               )}
             </div>
 
+            {trainingMode === 'follow_up' && customerRow && rowDetails && !loadingRow &&
+              <section className="mb-4 space-y-2 rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-950">
+                <p>已读取「{customerRow.tableName}」所选记录{rowDetails.contact_hint && ' · 联系方式' + rowDetails.contact_hint}</p>
+                {draft.student_name && <p>学生 · {draft.student_name}</p>}
+                {!!rowDetails.pending_labels?.length && <p className="text-amber-800">
+                  待核对字段未自动填写，请在客户表确认 · {rowDetails.pending_labels.join('、')}
+                </p>}
+                {rowDetails.full_history && <details>
+                  <summary className="cursor-pointer">查看完整沟通记录（下方摘要仅带入前 1000 字，可修改）</summary>
+                  <p className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words">{rowDetails.full_history}</p>
+                </details>}
+              </section>}
             {loadingRow ? <p role="status" className="rounded-lg bg-blue-50 p-4 text-sm text-blue-800">正在读取所选客户记录…</p> :
               <CustomerPreparation
                 key={preparationRevision}

@@ -82,6 +82,36 @@ class WorkbookImportApiTests(unittest.TestCase):
             return self.client.post('/api/v1/customer-tables/import', headers=self.headers(user_id or self.user_id),
                                     files={'file':(filename, contents, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')})
 
+    def test_follow_up_from_student_sheet_preserves_selected_row(self):
+        rows = [
+            ["学生姓名", "联系方式", "学生年级", "分配日期", "TMK", "客户等级", "沟通内容", "分配顾问", "就读学校", "回访记录", "当前进度"],
+            ["小禾", "13800138000", "八年级", "12月17日", "员工甲", "NF", "家长有顾虑", "员工乙", "示例中学", "周末再谈", "待确认"],
+            ["小禾", "13900139000", "七年级", "12月18日", "员工丙", "B", "只问了课时", "员工丁", "", "等待回复", ""],
+        ]
+        imported = self.upload("sample.xlsx", workbook_bytes([("Sheet1", rows)]))
+        self.assertEqual(imported.status_code, 201, imported.text)
+        table = imported.json()
+
+        def url(i):
+            return f"/api/v1/customer-tables/{table['id']}/rows/{table['rows'][i]['id']}/practice-profile"
+
+        for i in (1, 0):
+            response = self.client.get(url(i), headers=self.headers(self.user_id))
+            self.assertEqual(response.status_code, 200, response.text)
+            data = response.json()
+            profile = data["profile"]
+            self.assertEqual(profile["customer_name"], "小禾家长")
+            self.assertEqual(profile["student_name"], "小禾")
+            self.assertEqual(profile["grade"], rows[i + 1][2])
+            self.assertEqual(profile["school"], rows[i + 1][8])
+            self.assertEqual(profile["current_progress"], rows[i + 1][10])
+            self.assertEqual(profile["history_summary"], "；".join([rows[i + 1][6], rows[i + 1][9]]))
+            self.assertNotIn(rows[i + 1][1], str(data))
+            self.assertNotIn("员工", str(profile))
+            self.assertEqual(data["contact_hint"], "尾号 " + rows[i + 1][1][-4:])
+            self.assertFalse(profile["product"] or profile["goal"])
+        self.assertEqual(self.client.get(url(0), headers=self.headers(self.other_id)).status_code, 404)
+
     def test_resync_keeps_edits_ids_duplicates_and_does_not_repeat_records(self):
         rows = [['客户姓名','客户电话','需求'],['客户甲','13812345678','原需求'],
                 ['重复客户','13912345678','咨询'],['重复客户','13912345678','咨询']]

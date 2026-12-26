@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user
 from app.database import get_db
-from app.services.enrollment import enrollment_profile
+from app.services.enrollment import enrollment_details, enrollment_profile
 from app.models.customer_table import CustomerTable, CustomerTableRow, FollowUpPreparation
 from app.models.practice import PracticeMessage, PracticeReport, PracticeSession, PracticeSummary
 from app.models.user import User
@@ -836,8 +836,8 @@ def get_practice_profile(table_id: str, row_id: str, db: Session = Depends(get_d
                          current_user: User = Depends(get_current_user)):
     row = _owned_row(db, table_id, row_id, current_user.id)
     table = db.get(CustomerTable, table_id)
-    return {"table_name": table.name,
-            "profile": enrollment_profile(table.columns or [], row.cells or {}, row.uncertain or []).model_dump()}
+    profile, details = enrollment_details(table.columns or [], row.cells or {}, row.uncertain or [])
+    return {"table_name": table.name, "profile": profile.model_dump(), **details}
 
 
 @router.patch("/{table_id}/rows/{row_id}", response_model=CustomerRowResponse)

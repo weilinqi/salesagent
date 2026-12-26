@@ -195,3 +195,48 @@ test('knowledge drill keeps the parent concern and opens the matching module', a
     if (mode === 'follow_up') assert.equal(prepare.props.initialProfile.history_summary, prepare.props.initialProfile.needs)
   }
 })
+
+
+test('a failed customer switch clears the previous profile, contact hint and archive binding', async () => {
+  const app = setup(async (_, id) => {
+    if (id === 'customer-b') throw new Error('row unavailable')
+    return { ...draft(id), contact_hint: '尾号 8000', full_history: '仅属于第一位学生的沟通' }
+  })
+  let tree = await app.render()
+  assert.match(text(tree), /尾号 8000/)
+  assert.match(text(tree), /仅属于第一位学生的沟通/)
+  app.setEntry('customer-b')
+  tree = await app.render()
+  assert.match(text(tree), /客户表格读取失败/)
+  assert.doesNotMatch(text(tree), /尾号 8000|仅属于第一位学生的沟通|回访纪要 PDF/)
+  assert.equal(nodes(tree).find(n => n.type === 'CustomerPreparation').props.initialProfile.customer_name, undefined)
+})
+
+test('switching customers ignores stale responses and excludes lookup details from sessions', async () => {
+  let resolveA
+  const app = setup(async (_, id) => id === 'customer-a' ? new Promise(resolve => { resolveA = resolve }) :
+    { ...draft(id), contact_hint: '尾号 9000', full_history: '完整记录仅供核对' })
+  await app.render()
+  app.setEntry('customer-b')
+  await app.render()
+  resolveA({ ...draft('customer-a'), contact_hint: '尾号 8000' })
+  const tree = await app.render()
+  assert.match(text(tree), /尾号 9000/)
+  assert.doesNotMatch(text(tree), /尾号 8000/)
+  const form = nodes(tree).find(n => n.type === 'CustomerPreparation')
+  assert.equal(form.props.initialProfile.customer_name, 'customer-b')
+  await form.props.onStart(form.props.initialProfile)
+  assert.equal(app.starts[0].userContext.follow_up_source.rowId, 'customer-b')
+  assert.doesNotMatch(JSON.stringify(app.starts[0]), /尾号|完整记录仅供核对/)
+})
+
+
+test('a branch or company is not substituted for a missing student school', async () => {
+  const app = setup(async () => ({
+    table_name: '示例表', profile: { customer_name: '小禾家长', student_name: '小禾', organization: '西区分公司', school: '' },
+  }))
+  const tree = await app.render()
+  const form = nodes(tree).find(node => node.type === 'CustomerPreparation')
+  assert.equal(form.props.initialProfile.organization, '')
+  assert.equal(form.props.initialProfile.school, '')
+})
