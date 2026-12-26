@@ -324,9 +324,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const publicQuery = JSON.stringify({
     public_only: true, organization: (profile.school || profile.organization).trim(), school: profile.school.trim(), product: profile.product.trim(),
     grade: profile.grade.trim(), subject: profile.subject.trim(), training_mode: trainingMode,
-    // 只保留独立的年级描述，避免将咨询原话带入公开检索。
-    context: [profile.needs.trim(), profile.extras.trim()]
-      .filter(value => /^(?:孩子)?(?:[初高][一二三123]|[一二三四五六七八九十0-9]{1,2}年级)$/.test(value)).join(' '),
+    context: [profile.needs.trim(), profile.extras.trim()].filter(Boolean).join(' '),
     price_brand_a: profile.price_brand_a.trim(), price_brand_b: profile.price_brand_b.trim(),
     price_brand_c: profile.price_brand_c.trim(), price_comparison_aspect: profile.price_comparison_aspect.trim(),
   })
