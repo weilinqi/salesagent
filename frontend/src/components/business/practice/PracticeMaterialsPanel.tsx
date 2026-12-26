@@ -258,7 +258,7 @@ export default function PracticeMaterialsPanel({
     const controller = new AbortController()
     setSearching(true)
     setSearchErrorMessage('')
-    knowledgeApi.search(query, 8, currentItem.kind === 'preparation' ? 'local' : 'auto', controller.signal)
+    knowledgeApi.search(query, 8, 'local', controller.signal)
       .then(async (response: KnowledgeSearchResponse) => {
         if (controller.signal.aborted) return
         const source = await matchingDocument(response.results, controller.signal)
@@ -361,7 +361,7 @@ export default function PracticeMaterialsPanel({
     setSearching(true)
     setSearchErrorMessage('')
     try {
-      const response = await knowledgeApi.search(query, 8, 'auto')
+      const response = await knowledgeApi.search(query, 8, 'local')
       const source = await matchingDocument(response.results)
       const result: MaterialHistoryItem = {
         ...item,

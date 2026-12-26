@@ -64,6 +64,8 @@ def credential_failure(message: str) -> SearchUnavailable:
 
 
 async def search_via_mcp(query: str, num_results: int = 5) -> list:
+    from app.services.books import mask_personal
+    query = mask_personal(query)
     if not query.strip():
         return []
     keys = list(dict.fromkeys(key for key in (

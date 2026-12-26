@@ -86,10 +86,15 @@ def background_matches(body: MaterialRequest):
             p.organization, p.product, p.subject, p.grade, body.training_mode,
             p.price_brand_a, p.price_brand_b, p.price_brand_c, p.price_comparison_aspect, p.school,
             public_school_context(p))
+        grade_only = public_search_key(
+            p.organization, p.product, p.subject, p.grade, body.training_mode,
+            p.price_brand_a, p.price_brand_b, p.price_brand_c, p.price_comparison_aspect, p.school,
+            ' '.join(v.strip() for v in (p.needs, p.extras)
+                     if re.fullmatch(r'(?:孩子)?(?:[初高][一二三123]|[一二三四五六七八九十0-9]{1,2}年级)', v.strip())))
         legacy = public_search_key(
             p.organization, p.product, p.subject, p.grade, body.training_mode,
             p.price_brand_a, p.price_brand_b, p.price_brand_c, p.price_comparison_aspect, p.school)
-        return background.search_key in (current, legacy)
+        return background.search_key in (current, grade_only, legacy)
     if not background.search_key:
         return background == MaterialBackground()
     return background.search_key == search_key(p.organization, p.product, p.needs, p.target, p.school)
@@ -667,10 +672,24 @@ def render_material(body: MaterialRequest):
         'rejection': '先征求继续沟通的许可。对方明确拒绝时礼貌结束，不再追问。',
         'follow_up': '确认上次沟通后的一项变化，并确认是否需要再次联系。',
     }.get(body.training_mode, '请客户举一个具体例子，复述需求并请对方确认，再讨论下一步。')
-    story.append(para('练完自查：' + focus))
-    story.append(para('根据对方回应选一句，等对方说完再追问。'))
-    for item in fallback_suggestions(body):
-        story.append(para(f"【{item['title']}】{item['speech']}"))
+    from app.services import books as book_methods
+    outline = book_methods.preparation_outline(body.profile.model_dump(), body.training_mode)
+    if outline["question"]:
+        story.append(para('练完自查：' + focus))
+        story.append(para('根据对方回应选一句，等对方说完再追问。'))
+        for item in fallback_suggestions(body):
+            story.append(para(f"【{item['title']}】{item['speech']}"))
+    story.append(Paragraph('方法参考', heading))
+    story.append(para(f"优先参考{outline['book_title']}：{outline['why']}"))
+    story.append(para('建议开场：' + outline['opening']))
+    if outline['question']:
+        story.append(para('关键追问：' + outline['question']))
+    else:
+        story.append(para('暂停主动联系，不再追问。'))
+    if outline['alternatives']:
+        story.append(para('补充参考：' + '、'.join(outline['alternatives'])))
+    story.append(para('价格、优惠、退费、师资和学习成果均须核对机构资料，缺少依据时标记为待确认。'))
+    story.append(para('可能异议的参考回复：' + outline['reply']))
     story.append(Paragraph('一、用户确认的信息', heading))
     profile_values = body.profile.model_dump()
     display_labels = dict(LABELS)

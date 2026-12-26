@@ -135,6 +135,8 @@ export interface HistoryStatsResponse {
 
 // Session summary types
 export interface SessionSummary {
+  method_turns?: import('./methods').ReviewTurn[]
+  recommended_books?: string[]
   session_id: string
   overall_score: number
   situation_score: number
@@ -148,6 +150,8 @@ export interface SessionSummary {
 
 // Phase summary types
 export interface PhaseSummary {
+  method_turns?: import('./methods').ReviewTurn[]
+  recommended_books?: string[]
   phase: string
   phase_label: string
   overall_score: number

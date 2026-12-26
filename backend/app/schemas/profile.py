@@ -73,3 +73,4 @@ class UserStatsResponse(BaseModel):
     samples: int = 0                  # 参与评分的已完成的场次
     window_days: int = 0              # 0 表示不限时间
     note: str = ''                    # 口径说明
+    book_practice: dict = {}          # 按最弱项推荐的书籍与专项练习

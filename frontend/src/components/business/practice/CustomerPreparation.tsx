@@ -3,6 +3,8 @@ import axios from 'axios'
 import practiceApi, { type PreparedTopic } from '../../../api/practice'
 import knowledgeApi, { type SearchResult, type WebSearchResult } from '../../../api/knowledge'
 import SalesSuggestions from './SalesSuggestions'
+import { MethodCard } from './MethodPractice'
+import type { Method } from '../../../api/methods'
 import PreparationPdf from './PreparationPdf'
 
 export type PreparationProfile = Record<'industry' | 'scale' | 'product' | 'target' | 'organization' | 'needs' | 'preferences' | 'goal' |
@@ -419,7 +421,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     setKbError('')
     setKbNotice('')
     try {
-      const data = await knowledgeApi.search(query, 5, 'auto')
+      const data = await knowledgeApi.search(query, 5, 'local')
       const results = data.results || []
       const webResults = data.web_results || []
       setKbResults(results)
@@ -473,6 +475,19 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   }
   const preparedForPractice = isFollowUp ? { ...preparedBase, goal: profile.follow_up_expectation } : preparedBase
   const topicKey = JSON.stringify([trainingMode, preparedForPractice])
+  const [method, setMethod] = useState<Method>()
+  useEffect(() => {
+    setMethod(undefined)
+    if (!profile.customer_name && !profile.product && !profile.needs && !profile.history_summary) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      axios.post<Method>('/api/v1/practice/preparation/method', { profile: preparedForPractice, training_mode: trainingMode, background: {} },
+        { signal: controller.signal }).then(({ data }) => {
+          if (!controller.signal.aborted) setMethod(data)
+        }).catch(() => { /* 本地 SPIN 清单仍可用 */ })
+    }, 300)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [topicKey])
   const canPrepareTopics = (collected || isKnown(profile.product)) && isKnown(preparedForPractice.target)
   useEffect(() => {
     topicRequest.current?.abort()
@@ -652,7 +667,8 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     </div>}
     </div>
 
-    <PreparationPdf key={topicKey} profile={preparedForPractice} background={background} trainingMode={trainingMode} disabled={pdfDisabled} disabledReason={pdfDisabledReason} />
+    {method && <MethodCard method={method} />}
+    <PreparationPdf key={topicKey} prefetch={ready && !searching} profile={preparedForPractice} background={background} trainingMode={trainingMode} disabled={pdfDisabled} disabledReason={pdfDisabledReason} />
 
     <section aria-label="SPIN 提问清单" className="space-y-3 pt-2">
       <div className="flex flex-wrap items-start justify-between gap-2">

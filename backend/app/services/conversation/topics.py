@@ -56,6 +56,8 @@ def build_topic_prompt(profile: dict[str, Any], background: dict[str, Any] | Non
         _profile_line("补充信息", profile.get("extras")),
     ]
     facts = "\n".join(item for item in lines if item) or "- 暂无"
+    from app.services.books import method_line
+    method_hint = method_line(profile, str(profile.get("training_mode") or "full"))
 
     background_text = ""
     if isinstance(background, dict):
@@ -68,6 +70,7 @@ def build_topic_prompt(profile: dict[str, Any], background: dict[str, Any] | Non
 
 客户资料：
 {facts}{background_text}
+{method_hint}
 
 要求：
 1. 只输出 JSON，格式为 {{"topics":[{{"code":"...","label":"...","stage":"S|P|I|N","priority":"must|should|nice","question":"...","why":"..."}}]}}

@@ -39,6 +39,8 @@ class OrganizeResponse(BaseModel):
     profile: FollowUpProfile
     scripts: list[str] = Field(default_factory=list)
     source_text: str = ""
+    # 五本书方法：续费优先《客户成功》，出现不满时补充情绪沟通方法
+    advice: dict = Field(default_factory=dict)
 
 
 def _cell(columns: list[dict], cells: dict, labels: tuple[str, ...]) -> str:
@@ -207,4 +209,7 @@ async def organize_follow_up(
     except Exception:
         # A usable, editable draft is preferable to blocking the sales workflow.
         pass
-    return OrganizeResponse(profile=profile, scripts=_scripts(profile), source_text=source_text)
+    from app.services import books as book_methods
+    advice = book_methods.follow_up_advice(profile.model_dump())
+    scripts = _scripts(profile) if advice["question"] else [advice["reply"]]
+    return OrganizeResponse(profile=profile, scripts=scripts, source_text=source_text, advice=advice)

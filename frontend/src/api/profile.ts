@@ -51,6 +51,7 @@ export interface UserStats {
   recent_improvement: number  // percent
   strongest_skill: string
   weakest_skill: string
+  book_practice?: { book_id: string; practice_tip: string; affected: number; samples: number; recent: boolean[] }
   phase_progress: Record<string, number>
   // 画像增强字段
   total_practice_seconds?: number

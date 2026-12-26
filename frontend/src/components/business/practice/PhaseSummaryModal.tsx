@@ -9,7 +9,10 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
+import { ReviewTurns } from './MethodPractice'
+
 interface PhaseSummaryData {
+  method_turns?: import('../../../api/methods').ReviewTurn[]
   phase: string
   phase_label: string
   overall_score?: number
@@ -90,6 +93,7 @@ const PhaseSummaryModal = ({ isOpen, onClose, summary, isLoading = false, sessio
               </div>
             ) : summary ? (
               <>
+        <ReviewTurns turns={summary.method_turns} />
                 {/* SPIN Scores */}
                 {(summary.overall_score !== undefined && summary.overall_score > 0) && (
                   <div className="mb-4 p-3 bg-gray-50 rounded-lg">
