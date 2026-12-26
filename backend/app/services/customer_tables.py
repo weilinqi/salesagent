@@ -10,6 +10,7 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -17,16 +18,16 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+logger = logging.getLogger(__name__)
+
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_DATA_ROWS = 5000
 MAX_COLUMNS = 80
 MAX_SAMPLE_ROWS = 8
 MAX_EMPTY_COLUMNS_TO_PRESERVE = 2
-MIN_REPEATED_FIELD_ROWS = 3
-# Repeated in at least 40% of relevant records: low enough to surface useful
-# customer fields, while the three-row minimum prevents one-off prose from
-# changing the table schema.
-MIN_REPEATED_FIELD_COVERAGE = 0.4
+MIN_REPEATED_FIELD_ROWS = 9
+# Only used to correct a mistaken type guess on an unfamiliar header.
+INVALID_TYPE_RATIO = 0.4
 ALLOWED_TYPES = {
     "text", "phone", "email", "date", "datetime", "amount", "number",
     "percentage", "identifier", "url", "status", "person", "company",
@@ -53,6 +54,10 @@ DATE_PATTERNS = (
     "%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S",
 )
 SHORT_DATE_RE = re.compile(r"(?<!\d)(?P<month>1[0-2]|0?[1-9])\s*[./月]\s*(?P<day>3[01]|[12]\d|0?[1-9])(?:日)?(?!\d)")
+MONTH_RE = re.compile(
+    r"(?:(?:[1-9]\d{3}\s*年\s*)?(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])\s*月(?:份|初|中|底|末|[上中下]旬)?"
+    r"|[1-9]\d{3}[-/](?:1[0-2]|0?[1-9]))"
+)
 EMBEDDED_FIELD_PATTERNS = {
     "客户姓名": re.compile(r"(?:客户姓名|姓名)\s*[:：]\s*"),
     "客户电话": re.compile(r"(?:客户电话|联系电话|联系方式|手机号码|手机号|手机|电话)\s*[:：]\s*"),
@@ -131,7 +136,7 @@ def _row_nonempty(row: list[str]) -> int:
 
 
 def _looks_like_strong_value(value: str) -> bool:
-    return bool(PHONE_RE.search(value) or EMAIL_RE.match(value) or URL_RE.match(value)) or _parse_date(value) is not None
+    return bool(PHONE_RE.search(value) or EMAIL_RE.match(value) or URL_RE.match(value)) or _is_date_value(value)
 
 
 def _header_score(rows: list[list[str]], index: int) -> float:
@@ -170,6 +175,23 @@ def _detect_header(rows: list[list[str]]) -> Optional[int]:
     return index
 
 
+def _is_date_value(value: str) -> bool:
+    # A month is a valid level of precision. Never invent a day or change the source cell.
+    text = unicodedata.normalize("NFKC", value).strip()
+    return bool(MONTH_RE.fullmatch(text)) or _parse_date(text) is not None
+
+
+def _is_excel_date_serial(column: dict[str, Any], value: str) -> bool:
+    # Only accept contemporary Excel day numbers under a date header.
+    # Never use a bare number to infer that a column contains dates.
+    if not re.fullmatch(r"[1-9]\d{4}(?:\.\d+)?", value):
+        return False
+    if not any(_header_type(str(column.get(key) or "")) == "date" for key in ("source_header", "label")):
+        return False
+    from openpyxl.utils.datetime import from_excel
+    return 2000 <= from_excel(float(value)).year <= date.today().year + 5
+
+
 def _parse_date(value: str) -> Optional[date]:
     text = value.strip()
     if not text:
@@ -191,7 +213,9 @@ def _parse_date(value: str) -> Optional[date]:
         if not match:
             return None
         try:
-            return date(date.today().year, int(match.group("month")), int(match.group("day")))
+            # Yearless entries may include February 29. Respect any explicit year.
+            year = re.search(r"(?<!\d)(\d{4})[年./]\s*$", text[:match.start()])
+            return date(int(year[1]) if year else 2000, int(match.group("month")), int(match.group("day")))
         except ValueError:
             return None
 
@@ -263,7 +287,7 @@ def infer_column_type(header: str, values: list[str]) -> tuple[str, float]:
     checks = {
         "phone": sum(bool(PHONE_RE.search(value)) for value in sample) / len(sample),
         "email": sum(bool(EMAIL_RE.match(value.strip())) for value in sample) / len(sample),
-        "date": sum(_parse_date(value) is not None for value in sample) / len(sample),
+        "date": sum(_is_date_value(value) for value in sample) / len(sample),
         "url": sum(bool(URL_RE.match(value.strip())) for value in sample) / len(sample),
     }
     for kind, ratio in checks.items():
@@ -421,8 +445,8 @@ def _extract_repeated_field_values(value: str) -> dict[str, str]:
         end = matches[index + 1].start() if index + 1 < len(matches) else len(value)
         field_value = value[match.end():end].strip(" \n\t|,，;；。")
         # A label without a value is not useful enough to create a column.
-        if field_value and label not in fields:
-            fields[label] = field_value
+        if field_value and fields.setdefault(label, field_value) != field_value:
+            fields[label] = ""
     return fields
 
 
@@ -437,133 +461,88 @@ def _field_targets(columns):
 
 
 def find_repeated_field_candidates(
-    columns: list[dict[str, Any]], data_rows: list[list[str]], *, manual: bool = False
+    columns: list[dict[str, Any]], data_rows: list[list[str]], *, manual: bool = False,
+    row_uncertainties: Optional[list[list[dict[str, Any]]]] = None,
 ) -> list[dict[str, Any]]:
-    """Let users review sparse fields and fill a unique existing target on request."""
+    """Count distinct records across labelled cells and pending cards before applying the threshold."""
     min_rows = 2 if manual else MIN_REPEATED_FIELD_ROWS
+    if len(data_rows) < min_rows:
+        return []
     existing = _field_targets(columns)
-    # Manual scans combine the same label across source columns. Automatic
-    # inference still evaluates coverage independently for each source.
-    buckets: dict[tuple[int, str], dict[str, Any]] = {}
-    for source_index, column in enumerate(columns):
-        values = [row[source_index] if source_index < len(row) else "" for row in data_rows]
-        nonempty_count = sum(bool(value.strip()) for value in values)
-        if not manual and nonempty_count < min_rows:
-            continue
-        for row_index, value in enumerate(values):
-            for label, extracted in _extract_repeated_field_values(value).items():
-                normalized = _normalized_field_name(label)
-                targets = existing.get(normalized, [])
-                if not normalized or (targets and (not manual or len(targets) > 1 or targets[0] is column)):
-                    continue
-                bucket = buckets.setdefault((-1 if manual else source_index, normalized), {
-                    "label": label, "values": {}, "sources": {}, "nonempty": nonempty_count,
-                })
-                bucket["sources"][source_index] = column.get("label") or column.get("source_header") or "原始记录"
-                previous = bucket["values"].setdefault(row_index, extracted)
-                if previous != extracted:
-                    # Do not choose between conflicting values in a single row.
-                    bucket["values"][row_index] = ""
+    buckets: dict[str, dict[str, Any]] = {}
+
+    def collect(row_index, label, value, source_index=None):
+        normalized = _normalized_field_name(label)
+        targets = existing.get(normalized, [])
+        if not normalized or len(targets) > 1:
+            return
+        if source_index is not None and targets and targets[0] is columns[source_index]:
+            return
+        bucket = buckets.setdefault(normalized, {
+            "label": label, "values": {}, "sources": {}, "has_cards": False,
+        })
+        if source_index is None:
+            bucket["has_cards"] = True
+        else:
+            column = columns[source_index]
+            bucket["sources"][source_index] = column.get("label") or column.get("source_header") or "原始记录"
+        if bucket["values"].setdefault(row_index, value) != value:
+            # Keep contradictory values in their original locations for review.
+            bucket["values"][row_index] = ""
+
+    for row_index, row in enumerate(data_rows):
+        for source_index, cell in enumerate(row):
+            if source_index >= len(columns) or not cell:
+                continue
+            for label, value in _extract_repeated_field_values(cell).items():
+                collect(row_index, label, value, source_index)
+
+    ignored_labels = {"未确认内容", "内容", "文本", "备用信息"}
+    for row_index, items in enumerate(row_uncertainties or []):
+        for item in items:
+            if item.get("reviewed"):
+                continue
+            label = _clean_header(str(item.get("label") or ""), "")
+            value = normalize_text(item.get("value"))
+            if not label or not value or label in ignored_labels:
+                continue
+            targets = existing.get(_normalized_field_name(label), [])
+            # Own-column validation is handled by refresh_existing_table_schema.
+            if any(target.get("key") == item.get("column_key") for target in targets):
+                continue
+            collect(row_index, label, value)
 
     candidates = []
-    selected_names = set()
-    for (_, normalized), item in buckets.items():
-        count = sum(bool(value) for value in item["values"].values())
-        coverage = count / (len(data_rows) if manual else item["nonempty"])
-        if (count < min_rows or normalized in selected_names
-                or (not manual and coverage < MIN_REPEATED_FIELD_COVERAGE)):
+    for normalized, bucket in buckets.items():
+        count = sum(bool(value) for value in bucket["values"].values())
+        if count < min_rows:
             continue
-        values = [item["values"].get(i, "") for i in range(len(data_rows))]
-        semantic_type, confidence = infer_column_type(item["label"], values)
+        values = [bucket["values"].get(i, "") for i in range(len(data_rows))]
+        semantic_type, confidence = infer_column_type(bucket["label"], values)
+        sources = list(bucket["sources"].values())
+        if bucket["has_cards"]:
+            sources.append("待确认内容")
         candidates.append({
-            "label": item["label"],
-            "source_index": next(iter(item["sources"])),
-            "target_column_key": existing[normalized][0]["key"] if normalized in existing else "",
-            "source_label": "、".join(item["sources"].values()),
+            "label": bucket["label"],
+            "source_index": next(iter(bucket["sources"]), None),
+            "source_label": "、".join(sources),
             "values": values,
             "semantic_type": semantic_type,
             "confidence": max(0.8, round(confidence, 3)),
-            "coverage": coverage,
+            "coverage": count / len(data_rows),
+            "source_kind": "uncertain" if bucket["has_cards"] else "text",
+            "uncertain_label": normalized,
+            "target_column_key": existing[normalized][0]["key"] if normalized in existing else "",
         })
-        selected_names.add(normalized)
     return candidates
 
 
 def find_repeated_uncertain_field_candidates(
     columns: list[dict[str, Any]], row_uncertainties: list[list[dict[str, Any]]], *, manual: bool = False
 ) -> list[dict[str, Any]]:
-    """Promote repeated labels in unresolved review cards into editable columns.
-
-    Older imports can store extracted fragments only as review cards, for
-    example ``接待人 / 小陈``.  Those values do not necessarily remain as
-    ``字段：内容`` text in a source cell, so they need a separate scan.  The
-    same conservative rule applies: three rows and 40% of rows containing a
-    pending item.
-    """
-    min_rows = 2 if manual else MIN_REPEATED_FIELD_ROWS
-    existing_columns = _field_targets(columns)
-    buckets: dict[str, dict[str, Any]] = {}
-    eligible_rows = 0
-    ignored_labels = {"未确认内容", "内容", "文本", "备用信息"}
-
-    for row_index, uncertain_items in enumerate(row_uncertainties):
-        has_pending_item = False
-        seen_in_row: set[str] = set()
-        for item in uncertain_items or []:
-            if item.get("reviewed", False):
-                continue
-            label = _clean_header(str(item.get("label") or ""), "")
-            value = normalize_text(str(item.get("value") or ""))
-            if not label or not value:
-                continue
-            has_pending_item = True
-            normalized = _normalized_field_name(label)
-            if not normalized or label in ignored_labels:
-                continue
-            targets = existing_columns.get(normalized, [])
-            # A card already attached to its own column is a validation issue,
-            # not a missing field. Never auto-confirm invalid phone/date data.
-            if any(str(target.get("key")) == str(item.get("column_key")) for target in targets):
-                continue
-            # Repeated original headers can intentionally represent different
-            # columns. Do not choose one arbitrarily and mix their information.
-            if len(targets) > 1:
-                continue
-            if normalized in seen_in_row:
-                continue
-            seen_in_row.add(normalized)
-            bucket = buckets.setdefault(normalized, {
-                "label": label,
-                "values": [""] * len(row_uncertainties),
-                "count": 0,
-                "target_column_key": str(targets[0].get("key") or "") if targets else "",
-            })
-            bucket["values"][row_index] = value
-            bucket["count"] += 1
-        if has_pending_item:
-            eligible_rows += 1
-
-    if eligible_rows < min_rows:
-        return []
-
-    candidates: list[dict[str, Any]] = []
-    for normalized, bucket in buckets.items():
-        coverage = bucket["count"] / eligible_rows
-        if bucket["count"] < min_rows or (not manual and coverage < MIN_REPEATED_FIELD_COVERAGE):
-            continue
-        semantic_type, confidence = infer_column_type(bucket["label"], bucket["values"])
-        candidates.append({
-            "label": bucket["label"],
-            "source_label": "待确认内容",
-            "values": bucket["values"],
-            "semantic_type": semantic_type,
-            "confidence": max(0.8, round(confidence, 3)),
-            "coverage": coverage,
-            "source_kind": "uncertain",
-            "uncertain_label": normalized,
-            "target_column_key": bucket["target_column_key"],
-        })
-    return candidates
+    return find_repeated_field_candidates(
+        columns, [[] for _ in row_uncertainties], manual=manual, row_uncertainties=row_uncertainties,
+    )
 
 
 def _expand_repeated_field_columns(
@@ -575,6 +554,9 @@ def _expand_repeated_field_columns(
         return columns, data_rows, original_rows
     # Process from right to left so insertion offsets do not change source indexes.
     for candidate in sorted(candidates, key=lambda item: item["source_index"], reverse=True):
+        # Existing targets are filled after syncing with any saved user edits.
+        if candidate["target_column_key"] or len(columns) >= MAX_COLUMNS:
+            continue
         source_index = int(candidate["source_index"])
         insert_at = source_index + 1
         new_column = {
@@ -701,7 +683,8 @@ async def _refine_with_llm(
     try:
         from app.services.llm import get_minimax_service
         service = get_minimax_service()
-    except Exception:
+    except Exception as exc:
+        logger.warning("Customer table model unavailable: %s", type(exc).__name__)
         return columns
 
     payload = {
@@ -725,7 +708,7 @@ async def _refine_with_llm(
     messages = [
         {"role": "system", "content": "你是销售客户表格结构识别器。只输出严格 JSON，不要输出解释或 Markdown。"},
         {"role": "user", "content": json.dumps({
-            "task": "根据列名和脱敏样值，为每列给出更准确的网页列名和数据类型。保留原列数量，不增删列。",
+            "task": "根据列名和脱敏样值，为每列给出更准确的网页列名和数据类型。保留原列数量，不增删列。日期列可能混有月份（如3月）、完整日期和 Excel 日期序列号，不要把普通编号识别为日期。",
             "allowed_types": sorted(ALLOWED_TYPES),
             "output_schema": {"columns": [{"key": "col_1", "label": "列名", "semantic_type": "phone", "confidence": 0.95}]},
             "data": payload,
@@ -744,15 +727,18 @@ async def _refine_with_llm(
                 refined, errors = _apply_llm_plan(columns, plan)
                 columns = refined
                 if not errors:
+                    logger.info("Customer table model analysis completed for %d columns", len(columns))
                     return columns
                 last_errors = errors
-        except Exception:
+        except Exception as exc:
+            logger.warning("Customer table model analysis failed: %s", type(exc).__name__)
             return columns
         if last_errors:
             messages.append({"role": "user", "content": json.dumps({
                 "repair": "上一次结果存在问题，请修正后重新输出完整 JSON。",
                 "errors": last_errors,
             }, ensure_ascii=False)})
+    logger.warning("Customer table model returned an invalid column plan")
     return columns
 
 
@@ -942,7 +928,7 @@ def _reasonable_note(note: str) -> bool:
         return False
     return bool(re.search(r'[\u3400-\u9fff]{2,}', note) or note in {'元', '人', '次', '月', '年'}
                 or re.fullmatch(r'[A-Za-z]+(?:[ -][A-Za-z]+){1,10}', note)
-                or _parse_date(note) is not None or PHONE_RE.fullmatch(note))
+                or _is_date_value(note) or PHONE_RE.fullmatch(note))
 
 
 def _cell_issue(column: dict[str, Any], value: str) -> Optional[str]:
@@ -959,11 +945,11 @@ def _cell_issue(column: dict[str, Any], value: str) -> Optional[str]:
                 return None
             value = base
     semantic_type = column.get("semantic_type", "text")
-    if semantic_type == "phone" and not PHONE_RE.search(value):
+    if semantic_type == "phone" and not (PHONE_RE.search(value) or PHONE_RE.fullmatch(re.sub(r"\s+", "", value))):
         return "该值不符合已识别列的电话格式"
     if semantic_type == "email" and not EMAIL_RE.match(value.strip()):
         return "该值不符合已识别列的邮箱格式"
-    if semantic_type in ("date", "datetime") and _parse_date(value) is None:
+    if semantic_type in ("date", "datetime") and not (_is_excel_date_serial(column, value) or _is_date_value(value)):
         return "该值无法按已识别列的日期格式解析"
     if semantic_type in ("amount", "number", "percentage") and _numeric_value(value.replace("%", "")) is None:
         return "该值无法按已识别列的数值格式解析"
@@ -1024,8 +1010,13 @@ def refresh_existing_table_schema(
                 candidate_type = semantic_type if confidence >= 0.65 else refreshed.get("semantic_type", "text")
                 nonempty = [value for value in values if value]
                 invalid = sum(bool(_cell_issue({"semantic_type": candidate_type}, value)) for value in nonempty)
-                if nonempty and invalid / len(nonempty) >= MIN_REPEATED_FIELD_COVERAGE:
+                if nonempty and invalid / len(nonempty) >= INVALID_TYPE_RATIO:
                     semantic_type, confidence = "text", 0.8
+                elif (len(nonempty) >= MIN_REPEATED_FIELD_ROWS and confidence < 0.65
+                      and float(refreshed.get("confidence") or 0) < 0.65):
+                    # The named column already holds the data (e.g. TMK).
+                    # Accept its header once, then validate individual values below.
+                    semantic_type, confidence = candidate_type, 0.8
             if confidence >= 0.65:
                 refreshed["semantic_type"] = semantic_type
                 refreshed["confidence"] = round(confidence, 3)

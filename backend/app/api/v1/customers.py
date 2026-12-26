@@ -32,7 +32,6 @@ from app.services.customer_tables import (
     _normalized_field_name,
     analyze_tables,
     find_repeated_field_candidates,
-    find_repeated_uncertain_field_candidates,
     is_uncertainty_actionable,
     normalize_text,
     refresh_existing_table_schema,
@@ -453,20 +452,7 @@ def _organize_repeated_table_fields(
     candidates = find_repeated_field_candidates(columns, [
         [normalize_text((row.cells or {}).get(str(column.get("key")))) for column in columns]
         for row in rows
-    ], manual=manual)
-    # Merge the scans: some rows have only labelled text and others only cards.
-    # Reconciling cards must not omit the rows that had no review card.
-    pending = find_repeated_uncertain_field_candidates(
-        columns, [list(row.uncertain or []) for row in rows], manual=manual,
-    )
-    extracted = {_normalized_field_name(candidate["label"]): candidate for candidate in candidates}
-    for candidate in pending:
-        other = extracted.get(_normalized_field_name(candidate["label"]))
-        if other:
-            candidate["source_label"] += "、" + other["source_label"]
-            candidate["values"] = [pending_value or text_value for pending_value, text_value in zip(candidate["values"], other["values"])]
-    pending_names = {_normalized_field_name(candidate["label"]) for candidate in pending}
-    candidates = [candidate for candidate in candidates if _normalized_field_name(candidate["label"]) not in pending_names] + pending
+    ], manual=manual, row_uncertainties=[row.uncertain or [] for row in rows])
     changed = False
     for candidate in candidates:
         if labels is not None and candidate["label"] not in labels:
@@ -507,15 +493,16 @@ def _organize_repeated_table_fields(
                 originals[key] = value
                 row.original_cells = originals
                 changed = True
-            if candidate.get("source_kind") != "uncertain":
+            issue = _cell_issue(target, value)
+            if candidate["source_kind"] != "uncertain" and not (issue and not current):
                 continue
             reviewed_items = []
             for item in row.uncertain or []:
                 updated = dict(item)
                 if (not item.get("reviewed", False)
+                        and item.get("column_key") != key
                         and _normalized_field_name(str(item.get("label") or "")) == candidate["uncertain_label"]
                         and normalize_text(item.get("value")) == value):
-                    issue = _cell_issue(target, value)
                     updated["column_key"] = key
                     if issue:
                         updated["reason"] = issue
@@ -523,6 +510,13 @@ def _organize_repeated_table_fields(
                         updated["reviewed"] = True
                         change.reviewed += 1
                 reviewed_items.append(updated)
+            if issue and not current and not any(
+                item.get("column_key") == key and not item.get("reviewed") for item in reviewed_items
+            ):
+                reviewed_items.append({
+                    "column_key": key, "label": target["label"], "value": value,
+                    "reason": issue, "reviewed": False,
+                })
             if not preview and reviewed_items != (row.uncertain or []):
                 row.uncertain = reviewed_items
                 changed = True

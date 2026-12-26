@@ -75,6 +75,7 @@ class CustomerTableServiceTests(unittest.IsolatedAsyncioTestCase):
             "张三,到店日期：5/11；下次跟进：5/12\n"
             "李四,到店日期：5/13；下次跟进：5/14\n"
             "王五,到店日期：5/15；下次跟进：5/16\n"
+            + "".join(f"客户{i},到店日期：5/17；下次跟进：5/18\n" for i in range(6))
         ).encode("utf-8")
         result = await analyze_table("follow-ups.csv", contents, use_ai=False)
         date_column = next(column for column in result["columns"] if column["label"] == "到店日期")
@@ -83,23 +84,16 @@ class CustomerTableServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["rows"][1]["cells"][date_column["key"]], "5/13")
         self.assertEqual(result["rows"][2]["cells"][next_column["key"]], "5/16")
 
-    async def test_repeated_labelled_values_at_forty_percent_become_columns(self):
-        candidates = find_repeated_field_candidates(
-            [{"key": "col_1", "label": "Notes", "source_header": "Notes"}],
-            [
-                ["FollowUpDate: 5/11"],
-                ["General discussion"],
-                ["FollowUpDate: 5/13"],
-                ["General discussion"],
-                ["FollowUpDate: 5/15"],
-                ["General discussion"],
-                ["General discussion"],
-            ],
-        )
-        candidate = next(item for item in candidates if item["label"] == "FollowUpDate")
-        self.assertEqual(candidate["source_label"], "Notes")
-        self.assertGreaterEqual(candidate["coverage"], 0.4)
-        self.assertEqual(candidate["values"][4], "5/15")
+    def test_labelled_fields_count_across_columns_and_ignore_coverage(self):
+        columns = [{"key": "a", "label": "Notes"}, {"key": "b", "label": "Record"}]
+        rows = [["FollowUpDate: 5/11", ""] for _ in range(4)] + [["", "FollowUpDate: 5/15"] for _ in range(4)]
+        self.assertEqual(find_repeated_field_candidates(columns, rows), [])
+        rows += [["FollowUpDate: 5/18", "FollowUpDate: 5/18"]] + [["Other", "Other"] for _ in range(91)]
+        candidates = find_repeated_field_candidates(columns, rows)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["source_label"], "Notes、Record")
+        self.assertEqual(candidates[0]["values"][4], "5/15")
+        self.assertEqual(candidates[0]["values"][8], "5/18")
 
     def test_repeated_pending_labels_become_customer_columns(self):
         candidates = find_repeated_uncertain_field_candidates(
@@ -110,7 +104,7 @@ class CustomerTableServiceTests(unittest.IsolatedAsyncioTestCase):
                 [{"label": "下次跟进", "value": "下周再问", "reviewed": False}],
                 [{"label": "接待人", "value": "小刘", "reviewed": False}],
                 [{"label": "下次跟进", "value": "2026-11-20", "reviewed": False}],
-            ],
+            ] + [[{"label": "接待人", "value": "小陈", "reviewed": False}] for _ in range(6)],
         )
         receptionist = next(item for item in candidates if item["label"] == "接待人")
         self.assertEqual(receptionist["source_label"], "待确认内容")
@@ -405,7 +399,7 @@ class CustomerTableApiTests(unittest.TestCase):
             ("", "2026-11-19"),
             ("小刘", ""),
             ("小陈", "11月底"),
-        ]
+        ] + [("小张", "下周再问") for _ in range(5)]
         with self.sessions() as db:
             table = CustomerTable(
                 id=table_id,

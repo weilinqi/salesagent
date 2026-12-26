@@ -41,19 +41,6 @@ function pendingItems(row: CustomerRow) {
   return (row.uncertain || []).filter(item => !item.reviewed)
 }
 
-function visiblePendingItems(row: CustomerRow, columns: CustomerColumn[]) {
-  const columnsByKey = new Map(columns.map(column => [column.key, column]))
-  return pendingItems(row).filter(item => {
-    const column = columnsByKey.get(item.column_key)
-    const isDateColumn = column?.semantic_type === 'date' || /日期|时间/.test(item.label)
-    // Treat annotated or alternative date formats in customer sheets as valid
-    // display values. The date remains in its own column instead of being
-    // duplicated in the review sidebar.
-    const containsCompactDate = /(?:20\d{2}\s*[./-]\s*)?\d{1,2}\s*[./月]\s*\d{1,2}/.test(item.value)
-    return !(isDateColumn && containsCompactDate)
-  })
-}
-
 function columnWidth(column: CustomerColumn, rows: CustomerRow[]) {
   const values = rows.map(row => row.cells[column.key] || '')
   const typeLabel = `${TYPE_LABELS[column.semantic_type] || column.semantic_type || ''}${column.confidence < 0.65 ? ' · 低置信度' : ''}`
@@ -323,8 +310,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
 
   const updateRowInState = (updated: CustomerRow) => {
     const previousRow = detail?.rows.find(row => row.id === updated.id)
-    const columns = detail?.columns || []
-    const pendingDelta = visiblePendingItems(updated, columns).length - visiblePendingItems(previousRow || updated, columns).length
+    const pendingDelta = pendingItems(updated).length - pendingItems(previousRow || updated).length
     const nextUncertainCount = Math.max(0, (detail?.uncertain_count || 0) + pendingDelta)
     setDetail(current => current ? {
       ...current,
@@ -635,7 +621,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
     }
   }, [columnKey, hasFilter, tableLoading, visibleColumns])
 
-  const pendingColumnWidth = (detail?.rows || []).some(row => visiblePendingItems(row, detail?.columns || []).length > 0)
+  const pendingColumnWidth = (detail?.rows || []).some(row => pendingItems(row).length > 0)
     ? 192 : detail?.uncertain_count ? 168 : 104
 
   const dataTableWidth = useMemo(() => (
@@ -861,7 +847,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                         )}
                       </div>
                       <p className="mt-1 text-xs text-gray-500">
-                        上次更新 {formatDate(detail.updated_at)} · 重复字段达到 40% 且至少出现 3 条时自动归列
+                        上次更新 {formatDate(detail.updated_at)} · 同名字段在超过 8 条记录中出现时，自动建列或补全已有列
                       </p>
                     </div>
                     {!showPendingReview && <div className="flex flex-wrap gap-2">
@@ -1107,7 +1093,7 @@ export default function CustomerManagementPage({ selectionMode = false }: { sele
                           {detail.rows.length === 0 ? (
                             <tr><td colSpan={visibleColumns.length + 2} className="h-32 px-4 py-12 text-center text-sm text-gray-500">{hasFilter ? '没有匹配的客户记录。' : '这张表格暂时没有客户记录。'}</td></tr>
                           ) : detail.rows.map(row => {
-                            const unresolved = visiblePendingItems(row, detail.columns)
+                            const unresolved = pendingItems(row)
                             const selected = selectedRowIds.has(row.id)
                             return (
                               <tr
