@@ -237,6 +237,10 @@ def _header_type(header: str) -> Optional[str]:
     if (any(word in text for word in ("昵称", "用户名", "账号", "帐号", "微信号", "工号"))
             and not any(word in text for word in ("日期", "时间", "金额", "数量", "次数", "状态", "比例"))):
         return "text"
+    if re.search(r"(沟通|跟进|回访|电访|联系|跟踪|外呼)(内容|记录|备注|纪要|反馈|情况|结果|详情)", re.sub(r"\s+", "", text)):
+        return "note"
+    if text in ("当前进度", "回访进度", "跟进进度", "当前跟进进度", "最新进展"):
+        return "status"
     if any(word in text for word in ("电话", "手机", "联系方式")):
         return "phone"
     if "邮箱" in text or "email" in text or "e-mail" in text:
@@ -261,6 +265,8 @@ def _header_type(header: str) -> Optional[str]:
         return "note"
     if any(word in text for word in ("姓名", "联系人")):
         return "person"
+    if any(word in text for word in ("年级", "学校", "学科", "科目", "课程", "标签")):
+        return "text"
     if any(word in text for word in ("家长", "学生")):
         return "person"
     if any(word in text for word in ("公司", "单位")):
@@ -269,8 +275,6 @@ def _header_type(header: str) -> Optional[str]:
         return "address"
     if any(word in text for word in ("备注", "说明", "需求")):
         return "note"
-    if any(word in text for word in ("年级", "学校", "学科", "科目", "课程", "标签")):
-        return "text"
     return None
 
 
