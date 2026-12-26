@@ -16,6 +16,9 @@ import type { PracticeTopic } from '../../../api/practice'
 import type { PreparationProfile } from './CustomerPreparation'
 
 export interface PracticeGuidance {
+  book?: string
+  reason?: string
+  follow_up?: string
   reply_id?: string
   reply_content?: string
   phase: string
@@ -294,6 +297,10 @@ export default function PracticeSidebar({
         <h3 className="mt-2 text-sm font-semibold text-gray-900">{closingReady || !live ? focus.title : coachTitle}</h3>
         {!closingReady && <>
           <p className="mt-2 rounded-lg bg-blue-50 p-3 text-sm leading-6 text-blue-950">{showingAlternative ? alternative.line : primary}</p>
+          {modelLine && !showingAlternative && usableLine(guidance?.follow_up) &&
+            <p className="mt-2 text-sm text-blue-900">下一问 · {usableLine(guidance?.follow_up)}</p>}
+          {!modelLine && coach.focus === '先核实学习效果' &&
+            <p className="mt-2 text-sm text-blue-900">下一问 · 您最希望先看到哪方面的变化？</p>}
           {reply && <p className="mt-2 text-xs text-gray-600">意向线索 · {stopped ? '希望结束沟通' : deal?.trial_agreed ? '已约试听' : /不考虑|再考虑|暂时不/.test(reply) ? '暂缓决定' : /试听|试课/.test(reply) ? '提到试听，待确认' : '尚未明确'}</p>}
           <div className="mt-2 flex justify-between text-xs text-blue-700">
             <button type="button" onClick={() => setAlternative(showingAlternative ? null : { turn, line: alternate })}>{showingAlternative ? '返回原句' : '换一种说法'}</button>
@@ -303,7 +310,7 @@ export default function PracticeSidebar({
         {closingReady && <p className="mt-2 text-xs">{cleanSpeech(focus.hint)}</p>}
         {detail && !closingReady && <div className="mt-3 space-y-2 border-t pt-2 text-xs leading-5 text-gray-600">
           {reply && <p>客户原话 · {reply}</p>}
-          <p>推荐原因 · {live ? coach.reason : usableLine(focus.hint) || coach.reason}</p>
+          <p>推荐原因 · {modelLine && !showingAlternative && guidance?.book ? [guidance.book, guidance.reason].join(" ") : live ? coach.reason : usableLine(focus.hint) || coach.reason}</p>
           {modelLine && usableLine(guidance?.next_step) && <p>下一步 · {usableLine(guidance?.next_step)}</p>}
         </div>}
         {!closingReady && (coach.caution || (modelLine && usableLine(guidance?.reminder))) &&

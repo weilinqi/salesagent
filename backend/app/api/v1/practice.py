@@ -20,6 +20,7 @@ from app.models.practice import (
     Scenario, PracticeSession, AIClientRole,
     PracticeMessage, PracticeSummary, PracticeReport, PracticeTopic, PracticeFinalEvaluation, PracticeTimer,
 )
+from app.services.books import review_summary
 from app.services.conversation.topics import prepare_topics, question_key
 from app.schemas.practice import (
     ScenarioCreate,
@@ -477,9 +478,13 @@ async def list_topics(session_id: UUID, db: Session = Depends(get_db)):
     session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+    from app.services import books as book_methods
     filled = _filled_slot_codes(db, session)
     rows = _session_topics(db, session_id)
-    return _checklist(rows, filled)
+    context = session.customer_context or {}
+    method = book_methods.preparation_outline(
+        context.get("preparation") or {}, context.get("training_mode", "full"))
+    return {**_checklist(rows, filled), "method": method}
 
 
 @router.post("/sessions/{session_id}/topics/generate")
@@ -489,12 +494,15 @@ async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_d
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
 
+    from app.services import books as book_methods
+    context = session.customer_context or {}
+    method = book_methods.preparation_outline(
+        context.get("preparation") or {}, context.get("training_mode", "full"))
     existing = _session_topics(db, session_id)
     if existing:
         filled = _filled_slot_codes(db, session)
-        return {**_checklist(existing, filled), "generated": False}
+        return {**_checklist(existing, filled), "generated": False, "method": method}
 
-    context = session.customer_context or {}
     profile = context.get("preparation") or {}
     background = context.get("preparation_background")
 
@@ -508,7 +516,7 @@ async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_d
     db.commit()
 
     rows = _session_topics(db, session_id)
-    return {**_checklist(rows, _filled_slot_codes(db, session)), "generated": True}
+    return {**_checklist(rows, _filled_slot_codes(db, session)), "generated": True, "method": method}
 
 
 @router.patch("/topics/{topic_id}")
@@ -750,9 +758,7 @@ async def get_phase_summary(
         }
 
     # Map "ai" to "assistant" for MiniMax API
-    for msg in context:
-        if msg.get("role") == "ai":
-            msg["role"] = "assistant"
+    context = [{**msg, "role": "assistant"} if msg.get("role") == "ai" else msg for msg in context]
 
     # Call handler to generate SPIN evaluation
     from app.services.conversation.handler import get_conversation_handler
@@ -829,6 +835,7 @@ async def get_phase_summary(
         "improvements": improvements,
         "suggestions": suggestions,
         "knowledge_refs": aggregated_refs,
+        **review_summary(context, session.customer_context),
     }
 
 
@@ -881,9 +888,7 @@ async def get_session_summary(
         }
 
     # Map "ai" to "assistant" for MiniMax API
-    for msg in context:
-        if msg.get("role") == "ai":
-            msg["role"] = "assistant"
+    context = [{**msg, "role": "assistant"} if msg.get("role") == "ai" else msg for msg in context]
 
     # Call handler to generate SPIN evaluation
     from app.services.conversation.handler import get_conversation_handler
@@ -928,6 +933,7 @@ async def get_session_summary(
         "areas_for_improvement": parsed.get("areas_for_improvement") or [],
         "next_practice_focus": parsed.get("next_practice_focus") or "",
         "knowledge_refs": _aggregate_knowledge_refs(context, str(session_id)),
+        **review_summary(context, session.customer_context),
     }
 
     # 把 4 维 * 5 字段（quote/analysis/reference/suggestion/score）拼到顶层
@@ -1377,12 +1383,24 @@ async def preview_customer(body: PreparationRequest):
 
 from app.services.sales_material import MaterialRequest, render_material, background_matches
 
+@router.post("/preparation/method")
+def preparation_method(body: MaterialRequest):
+    from app.services import books
+    profile = body.profile.model_dump()
+    outline = books.preparation_outline(profile, body.training_mode)
+    if body.training_mode == "follow_up":
+        outline["contact"] = books.follow_up_advice(profile)
+    return outline
+
+
 @router.post("/preparation/topics")
 async def preview_topics(body: MaterialRequest):
     if not background_matches(body):
         raise HTTPException(status_code=422, detail="请更新与当前资料相符的公开检索结果。")
+    from app.services import books as book_methods
     profile = {**body.profile.model_dump(), "training_mode": body.training_mode}
-    return {"topics": await prepare_topics(profile, body.background.model_dump())}
+    return {"topics": await prepare_topics(profile, body.background.model_dump()),
+            "method": book_methods.preparation_outline(profile, body.training_mode)}
 
 
 @router.post('/preparation/material.pdf')

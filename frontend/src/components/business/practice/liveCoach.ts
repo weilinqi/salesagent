@@ -15,8 +15,10 @@ export function liveCoach(mode: CoachMode, reply: string, student: boolean, inst
   const who = student ? '你' : '孩子'
   const card = (focus: string, reason: string, script: string, alternate: string, keys: string[], caution = '') =>
     ({ focus, reason, script, alternate, keys, caution })
-  if (/别再|不要再|不用联系|别联系|不想聊|挂了|不需要了|明确拒绝|别打了|不再联系|不感兴趣.*再见/.test(reply))
+  if (/别再|不要再|不要联系|不用联系|别发|不想被打扰|别联系|不想聊|挂了|不需要了|明确拒绝|别打了|不再联系|不感兴趣.*再见/.test(reply))
     return card('尊重拒绝，结束沟通', '对方已表达停止沟通的意愿。', '好的，明白您的意思了，就不继续打扰了，谢谢您的时间。', '理解，那今天就聊到这里，感谢您直接告诉我。', [], '停止邀约，不再追问原因。')
+  if (/没看到进步|看不到进步|没效果|没有进步|没进步|没有提高/.test(reply))
+    return card('先核实学习效果', '《客户成功》先回应失望，核对学习记录后再讨论费用。', '没看到预期的进步，您的顾虑我能理解。我先核实最近的学习记录。', '我想先和您核对一下最近的作业和课堂反馈。', ['target_goal','current_score'], '先了解期望，不承诺提分或降价。')
   if (/退费|退款|请假|补课规则/.test(reply))
     return card('核对适用规则', '具体条款取决于实际课程和合同。', '这要看对应课程的具体条款，您想了解的是哪种情况？', '为了避免说错，我先核对相应条款。您最关心哪一项？', ['preferred_format'], '核对正式条款后再说明，避免口头保证。')
   if (/太贵|价格|价钱|收费|费用|多少钱|预算|便宜|学费/.test(reply) || (mode === 'price_objection' && !/试听|跟不上/.test(reply)))

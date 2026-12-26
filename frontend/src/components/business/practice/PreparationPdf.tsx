@@ -4,10 +4,11 @@ import type { Background, PreparationProfile } from './CustomerPreparation'
 
 type PdfAction = 'preview' | 'download'
 
-export default function PreparationPdf({ profile, background, trainingMode, disabled = false, disabledReason = '' }: {
+export default function PreparationPdf({ profile, background, trainingMode, prefetch = false, disabled = false, disabledReason = '' }: {
   profile: PreparationProfile
   background: Background | null
   trainingMode: string
+  prefetch?: boolean
   disabled?: boolean
   disabledReason?: string
 }) {
@@ -20,12 +21,20 @@ export default function PreparationPdf({ profile, background, trainingMode, disa
   useEffect(() => () => request.current?.abort(), [])
   useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
 
-  async function createPdf(action: PdfAction): Promise<string> {
+  useEffect(() => {
+    if (!prefetch || disabled || cached) return
+    const timer = setTimeout(() => {
+      if (!request.current) void createPdf('background')
+    }, 900)
+    return () => clearTimeout(timer)
+  }, [prefetch, disabled, cached, background])
+
+  async function createPdf(action: PdfAction | 'background'): Promise<string> {
     if (disabled || busyAction) return ''
     const controller = new AbortController()
     request.current?.abort()
     request.current = controller
-    setBusyAction(action)
+    if (action !== 'background') setBusyAction(action)
     setError('')
     try {
       const { data } = await axios.post<Blob>('/api/v1/practice/preparation/material.pdf',
@@ -37,10 +46,10 @@ export default function PreparationPdf({ profile, background, trainingMode, disa
       setUrl(nextUrl)
       return nextUrl
     } catch {
-      if (!controller.signal.aborted) setError('准备资料生成失败，请重试。')
+      if (action !== 'background' && !controller.signal.aborted) setError('准备资料生成失败，请重试。')
       return ''
     } finally {
-      if (!controller.signal.aborted) setBusyAction(null)
+      if (!controller.signal.aborted) { request.current = null; setBusyAction(null) }
     }
   }
 

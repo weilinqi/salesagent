@@ -185,6 +185,17 @@ async def get_user_stats(
     if 0 < len(per_session) < 3:
         note += '；样本较少，仅供参考'
 
+    from app.services.books import practice_trend
+    from app.models.practice import PracticeMessage
+    recent = sorted(reports, key=lambda sid: reports[sid].created_at, reverse=True)[:20]
+    histories = {sid: [] for sid in recent}
+    if recent:
+        messages = db.query(PracticeMessage).filter(
+            PracticeMessage.session_id.in_(recent)
+        ).order_by(PracticeMessage.created_at)
+        for message in messages:
+            histories[message.session_id].append({"role": message.role, "content": message.content})
+    book_practice = practice_trend(histories.values(), weakest)
     return UserStatsResponse(
         total_practice_sessions=len(all_sessions),
         total_practice_time=int(total_seconds // 60),
@@ -205,6 +216,7 @@ async def get_user_stats(
         explanations=explanations,
         strongest_text=score_rules.describe(strongest, average_scores.get(strongest, 0), strength=True),
         weakest_text=score_rules.describe(weakest, average_scores.get(weakest, 0), strength=False),
+        book_practice=book_practice,
         samples=len(per_session),
         window_days=0,
         note=note,

@@ -44,6 +44,8 @@ export interface WebSearchResult {
   date: string
 }
 export interface KnowledgeSearchResponse {
+  method?: import('./methods').Method
+  privacy_notice?: string
   results: SearchResult[]
   total: number
   web_results?: WebSearchResult[]

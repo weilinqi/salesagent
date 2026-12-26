@@ -73,6 +73,7 @@ export interface BatchDeleteResponse {
 }
 
 export interface FollowUpArchiveItem {
+  advice?: { is_renewal: boolean; book_title: string; next_action: string; next_contact: string }
   table_id: string
   row_id: string
   source_table: string

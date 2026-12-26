@@ -155,6 +155,7 @@ class FollowUpArchiveItem(BaseModel):
     follow_up_count: int = 0
     last_follow_up_at: Optional[Any] = None
     archive_type: str = "advice"
+    advice: dict = Field(default_factory=dict)
 
 
 class FollowUpArchiveResponse(BaseModel):
@@ -680,6 +681,7 @@ async def list_follow_up_archives(
     needle = keyword.strip().casefold()
     selected_grade = grade.strip().casefold()
     items: list[FollowUpArchiveItem] = []
+    from app.services.books import follow_up_advice
     for customer, _row in customer_rows:
         key = (customer["table_id"], customer["row_id"])
         sessions = sessions_by_source.get(key, [])
@@ -711,6 +713,7 @@ async def list_follow_up_archives(
             follow_up_count=len(sessions),
             last_follow_up_at=last_follow_up_at,
             archive_type=archive_type,
+            advice=follow_up_advice(customer["profile"]),
         ))
 
     # Keep latest completed follow-ups first while retaining stable ordering for

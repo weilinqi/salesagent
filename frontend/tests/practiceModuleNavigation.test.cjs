@@ -181,3 +181,17 @@ test('deleting an applied history entry preserves the draft and other modules wi
   await form(tree).onStart(target.profile)
   assert.deepEqual(JSON.parse(localStorage.getItem(historyKey)), [other])
 })
+
+
+test('knowledge drill keeps the parent concern and opens the matching module', async () => {
+  const h = harness({ 'react-router-dom': { Link: 'Link' } })
+  const { DrillLink } = h.load('components/business/practice/MethodPractice')
+  for (const [book, mode] of [['customer_success', 'follow_up'], ['negotiation', 'price_objection'], ['emotional', 'rejection'], ['influence', 'full']]) {
+    const link = DrillLink({ book, goal: '了解顾虑', scenario: '没看到进步，别家还便宜' })
+    const app = setup(undefined, link.props.state)
+    const prepare = nodes(await app.render()).find(n => n.type === 'CustomerPreparation')
+    assert.equal(prepare.props.trainingMode, mode)
+    assert.equal(prepare.props.initialProfile.needs, '没看到进步，别家还便宜')
+    if (mode === 'follow_up') assert.equal(prepare.props.initialProfile.history_summary, prepare.props.initialProfile.needs)
+  }
+})

@@ -1,3 +1,4 @@
+import { DrillLink } from '../../components/business/practice/MethodPractice'
 /**
  * ProfilePage - User profile and statistics page
  *
@@ -177,6 +178,15 @@ const ProfilePage = () => {
             </div>
           ))}
         </div>
+
+        {hasSamples && stats?.book_practice?.practice_tip && <section className="rounded-xl bg-white p-5 text-sm leading-7 shadow-sm">
+          <h2 className="font-semibold">本次专项建议</h2>
+          <p>{stats.book_practice.practice_tip}</p>
+          {stats.book_practice.samples > 0 && <p className="text-gray-600">
+            最近 {stats.book_practice.samples} 场有 {stats.book_practice.affected} 场出现相关问题。近期记录（从新到旧） · {stats.book_practice.recent.map(hit => hit ? '需改进' : '未发现').join(' / ')}
+          </p>}
+          <DrillLink book={stats.book_practice.book_id} goal={stats.book_practice.practice_tip} />
+        </section>}
 
         {/* Radar Chart — 6 维度（用真实数据，从 stats.average_scores 拉） */}
         <div className="bg-white rounded-xl p-6 shadow-sm">
