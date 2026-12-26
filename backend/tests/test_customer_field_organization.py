@@ -20,6 +20,21 @@ def card(label, value, key="notes", reason="需要确认"):
 
 
 class RepeatedFieldRecognitionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_month_precision_and_excel_serials_keep_original_values(self):
+        valid = ["3月", "03月", "三月", "2026年3月", "2026-03", "３月份", "3月（春季）",
+                 "3月底", "2024年2月29日", "2月29日", 46023]
+        invalid = ["0月", "13月", "3月32日", "2025年2月29日", "3月（待核实）", "3个月", "A", 12345]
+        rows = [["分配日期", "备注"]] + [[value, "测试"] for value in valid + invalid]
+        result = await analyze_table("日期.xlsx", workbook_bytes([("客户", rows)]), use_ai=False)
+        column = result["columns"][0]
+        self.assertEqual(column["semantic_type"], "date")
+        self.assertEqual(len(result["rows"]), len(valid + invalid))
+        for value, row in zip(valid + invalid, result["rows"]):
+            self.assertEqual(row["cells"][column["key"]], str(value))
+            self.assertEqual(row["original_cells"][column["key"]], str(value))
+            self.assertEqual(bool(row["uncertain"]), value in invalid, value)
+        self.assertNotEqual(infer_column_type("订单编号", ["46023"])[0], "date")
+
     async def test_account_headers_win_over_phone_like_values_models_and_templates(self):
         async def wrong_model(columns, *_):
             return [{**item, "semantic_type": "phone", "confidence": 0.99} for item in columns]
@@ -38,20 +53,20 @@ class RepeatedFieldRecognitionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(infer_column_type("账号创建日期", ["2026-12-08"])[0], "date")
         self.assertEqual(infer_column_type("账号数量", ["12"])[0], "number")
 
-    def test_threshold_is_inclusive_and_counts_rows_not_duplicate_cards(self):
-        rows = [[card("项目阶段", "商谈")] for _ in range(4)] + [[card("其他内容", "备注")] for _ in range(6)]
+    def test_ninth_distinct_row_triggers_even_with_low_coverage(self):
+        rows = [[card("项目阶段", "商谈")] * 2 for _ in range(8)]
+        self.assertEqual(find_repeated_uncertain_field_candidates([], rows), [])
+        rows += [[card("项目阶段", "完成")]] + [[card("内容", "备注")] for _ in range(91)]
         found = find_repeated_uncertain_field_candidates([column("notes", "备注", "note")], rows)
-        self.assertEqual(next(item for item in found if item["label"] == "项目阶段")["coverage"], 0.4)
-        rows[3] = [card("其他内容", "备注")]
-        self.assertFalse(any(item["label"] == "项目阶段" for item in find_repeated_uncertain_field_candidates([], rows)))
-        self.assertEqual(find_repeated_uncertain_field_candidates([], [[card("字段", "一")] * 4, [card("字段", "二")]]), [])
+        self.assertEqual([item["label"] for item in found], ["项目阶段"])
+        self.assertEqual(found[0]["values"][:10], ["商谈"] * 8 + ["完成", ""])
 
     def test_existing_validation_cards_and_ambiguous_headers_are_not_moved(self):
         columns = [column("phone", "电话", "phone"), column("a", "日期"), column("b", "日期（2）", source_header="日期")]
-        rows = [[card("电话", "号码待补", "phone"), card("日期", "11月底")] for _ in range(4)]
+        rows = [[card("电话", "号码待补", "phone"), card("日期", "11月底")] for _ in range(9)]
         self.assertEqual(find_repeated_uncertain_field_candidates(columns, rows), [])
         aliases = [column("project", "归属 项目", source_header="归属项目")]
-        candidates = find_repeated_uncertain_field_candidates(aliases, [[card("归属项目", "甲")] for _ in range(3)])
+        candidates = find_repeated_uncertain_field_candidates(aliases, [[card("归属项目", "甲")] for _ in range(9)])
         self.assertEqual(candidates[0]["target_column_key"], "project")
 
 
@@ -77,6 +92,22 @@ class AutomaticFieldOrganizationApiTests(unittest.TestCase):
         response = self.client.get(f"/api/v1/customer-tables/{table_id}", params=params, headers=self.headers(self.user_id))
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_old_date_and_phone_cards_are_rechecked_when_opened(self):
+        columns = [column("date", "分配日期", "date"), column("tel", "联系方式", "phone")]
+        entries = []
+        for value, phone in [("3月", "138 1234 5678"), ("46023", "1381234567"), ("AA", "13912345678")]:
+            cells = {"date": value, "tel": phone}
+            entries.append((cells, dict(cells), [
+                card("分配日期", value, "date", "该值无法按已识别列的日期格式解析"),
+                card("联系方式", phone, "tel", "该值不符合已识别列的电话格式"),
+            ]))
+        table_id, _ = self.seed(columns, entries)
+        detail = self.detail(table_id)
+        self.assertEqual(detail["uncertain_count"], 2)
+        self.assertEqual([r["cells"] for r in detail["rows"]], [e[0] for e in entries])
+        pending = self.detail(table_id, pending_only=True)
+        self.assertEqual([i["value"] for r in pending["rows"] for i in r["uncertain"]], ["1381234567", "AA"])
 
     def test_search_uses_current_values_across_pages_and_filters_before_pagination(self):
         columns = [column("internal_name", "联系人"), column("tel", "电话", "phone"), column("memo", "备注")]
@@ -280,10 +311,35 @@ class AutomaticFieldOrganizationApiTests(unittest.TestCase):
         self.assertEqual(repeated.json()["uncertain_count"], 8)
         self.assertEqual(len(repeated.json()["columns"]), 3)
 
+    def test_existing_low_confidence_headers_stop_flagging_each_valid_value_on_open(self):
+        columns = [column("tmk", "TMK", confidence=0.52), column("owner", "分配顾问", confidence=0.42),
+                   column("tel", "电话", "phone")]
+        entries = []
+        reason = "AI 对该列含义的置信度较低，需要人工确认"
+        for index in range(1784):
+            cells = {"tmk": "甲" if index < 1743 else "", "owner": "乙" if index < 1743 else "", "tel": ""}
+            pending = [card(c["label"], cells[c["key"]], c["key"], reason) for c in columns[:2] if cells[c["key"]]]
+            if index == 0:
+                cells["tel"] = "号码待补"
+                pending.append(card("电话", cells["tel"], "tel", "该值不符合已识别列的电话格式"))
+            entries.append((cells, dict(cells), pending))
+        table_id, _ = self.seed(columns, entries)
+        detail = self.detail(table_id, pending_only=True)
+        self.assertEqual([c["label"] for c in detail["columns"]], ["TMK", "分配顾问", "电话"])
+        self.assertEqual(detail["uncertain_count"], 1)
+        self.assertEqual(detail["rows"][0]["cells"], entries[0][0])
+        self.assertEqual(detail["rows"][0]["uncertain"][0]["label"], "电话")
+
+    def test_eight_populated_values_keep_low_confidence_review(self):
+        reason = "AI 对该列含义的置信度较低，需要人工确认"
+        entries = [({"tmk": "甲"}, {}, [card("TMK", "甲", "tmk", reason)]) for _ in range(8)]
+        table_id, _ = self.seed([column("tmk", "TMK", confidence=0.52)], entries + [({"tmk": ""}, {}, [])])
+        self.assertEqual(self.detail(table_id)["uncertain_count"], 8)
+
     def test_missing_fields_are_organized_from_the_whole_table_on_open(self):
         entries = []
-        for index in range(10):
-            pending = [card("归属 项目" if index % 2 else "归属项目", f"项目{index}")] if index in (0, 5, 7, 9) else [card("内容", "保留待核实")]
+        for index in range(15):
+            pending = [card("归属 项目" if index % 2 else "归属项目", f"项目{index}")] if index < 9 else [card("内容", "保留待核实")]
             entries.append(({"notes": "原始沟通记录"}, {"notes": "原始沟通记录"}, pending))
         table_id, row_ids = self.seed([column("notes", "备注", "note")], entries)
         detail = self.detail(table_id)
@@ -299,39 +355,42 @@ class AutomaticFieldOrganizationApiTests(unittest.TestCase):
     def test_existing_column_aliases_are_reused_and_manual_edits_and_clears_preserved(self):
         columns = [column("notes", "备注", "note"), column("project", "当前项目", source_header="归属项目")]
         entries = []
-        for index in range(5):
+        for index in range(9):
             value = "人工修改" if index == 0 else ""
             original = "原始项目" if index < 2 else ""
             entries.append(({"notes": "", "project": value}, {"notes": "", "project": original}, [card("归属项目", f"项目{index}")]))
         table_id, row_ids = self.seed(columns, entries)
-        detail = self.detail(table_id)
+        detail = self.detail(table_id, page_size=10)
         self.assertEqual(len(detail["columns"]), 2)
         self.assertEqual([row["id"] for row in detail["rows"]], row_ids)
-        self.assertEqual([row["cells"]["project"] for row in detail["rows"]], ["人工修改", "", "项目2", "项目3", "项目4"])
+        self.assertEqual([row["cells"]["project"] for row in detail["rows"]], ["人工修改", ""] + [f"项目{i}" for i in range(2, 9)])
         self.assertEqual(detail["rows"][0]["original_cells"]["project"], "原始项目")
         self.assertEqual(detail["uncertain_count"], 2)
 
     def test_extracted_invalid_values_move_to_their_column_but_remain_pending(self):
-        entries = [({"notes": ""}, {"notes": ""}, [card("到访日期", "时间待定")]) for _ in range(4)]
+        entries = [({"notes": ""}, {"notes": ""}, [card("到访日期", "时间待定")]) for _ in range(9)]
         table_id, _ = self.seed([column("notes", "备注", "note")], entries)
         detail = self.detail(table_id)
         date_column = next(item for item in detail["columns"] if item["label"] == "到访日期")
-        self.assertEqual(detail["uncertain_count"], 4)
+        self.assertEqual(detail["uncertain_count"], 9)
         self.assertTrue(all(row["cells"][date_column["key"]] == "时间待定" for row in detail["rows"]))
         self.assertTrue(all(row["uncertain"][0]["column_key"] == date_column["key"] and not row["uncertain"][0]["reviewed"] for row in detail["rows"]))
         self.assertEqual(len(self.detail(table_id)["columns"]), 2)
 
     def test_both_labelled_text_and_pending_cards_contribute_their_values(self):
         entries = []
-        for index in range(5):
-            cells = {"notes": f"产品类别：类别{index}"}
-            pending = [card("产品类别", f"类别{index}")] if index < 3 else []
+        for index in range(9):
+            cells = {"notes": f"产品类别：类别{index}" if index >= 4 else ""}
+            pending = [card("产品类别", f"类别{index}")] if index < 5 else []
             entries.append((cells, copy.deepcopy(cells), pending))
+        entries.append(({"notes": "产品类别：甲"}, {}, [card("产品类别", "乙")]))
         table_id, _ = self.seed([column("notes", "备注", "note")], entries)
-        detail = self.detail(table_id)
+        detail = self.detail(table_id, page_size=10)
         derived = next(item for item in detail["columns"] if item["label"] == "产品类别")
-        self.assertEqual([row["cells"][derived["key"]] for row in detail["rows"]], [f"类别{index}" for index in range(5)])
-        self.assertEqual(detail["uncertain_count"], 0)
+        self.assertEqual([row["cells"][derived["key"]] for row in detail["rows"][:9]], [f"类别{index}" for index in range(9)])
+        self.assertFalse(detail["rows"][-1]["cells"].get(derived["key"]))
+        self.assertEqual(detail["uncertain_count"], 1)
+        self.assertEqual(self.detail(table_id)["columns"], detail["columns"])
 
 
 if __name__ == "__main__":
