@@ -168,7 +168,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       { label: '我的订阅', description: '管理行业和关键词订阅。' },
       { label: '行业选择', description: '勾选需要每日推送的行业。' },
       { label: '关键词', description: '缩小新闻范围并提高匹配精度。' },
-      { label: '保存订阅', description: '保存后每日自动生成并推送。' },
+      { label: '保存订阅', description: '每天北京时间 8:30 生成站内简报。错过后当天打开可补发，重复刷新只更新已有简报。' },
       { label: '一次性生成', description: '不订阅，只为指定行业生成一次。' },
       { label: '打开简报', description: '查看新闻摘要、重点和原始来源。' },
       { label: '删除', description: '删除不需要的历史简报。' },

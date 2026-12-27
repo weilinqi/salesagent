@@ -82,9 +82,11 @@ test('public sources are available while the AI summary is pending', async () =>
   assert.match(text(h.render(() => Page(props))), /整理完毕/)
 })
 
-test('unavailable research still shows cited course material and local SPIN questions', async () => {
-  const h = harness()
+test('follow-up keeps research and SPIN without requesting or rendering opening advice', async () => {
+  const h = harness(), calls = []
   h.client.defaults.adapter = async config => {
+    calls.push(config.url)
+    if (config.url.endsWith('/preparation/method')) return reply(config, { opening: '测试开场' })
     if (config.url.endsWith('/background/jobs')) throw new Error('network unavailable')
     if (config.url.endsWith('/topics')) throw new Error('topics unavailable')
     throw new Error(`Unexpected request: ${config.url}`)
@@ -102,6 +104,10 @@ test('unavailable research still shows cited course material and local SPIN ques
   await settle()
   const tree = h.render(() => Page(props))
   assert.ok(nodes(tree).some(node => text(node).includes('搜索完成… 100%')))
+  assert.ok(calls.some(url => url.endsWith('/topics')))
+  assert.equal(calls.some(url => url.endsWith('/preparation/method')), false)
+  assert.equal(nodes(tree).some(node => node.type?.name === 'MethodCard'), false)
+  assert.ok(nodes(tree).some(node => node.type?.name === 'SalesSuggestions' && node.props.trainingMode === 'follow_up'))
   assert.ok(nodes(tree).some(node => text(node).includes('上海民办圣华紫竹双语学校')))
   assert.ok(nodes(tree).some(node => text(node).includes('教育部：义务教育课程方案')))
   assert.ok(nodes(tree).some(node => text(node).includes('AI 提问暂不可用；已展示本地 SPIN 问题')))
@@ -212,8 +218,49 @@ test('school evidence is separate from the area and missing results differ from 
   ] } })
   assert.match(text(tree), /区域参考/)
   assert.match(text(tree), /暂无可靠公开资料 · 学校考情/)
-  assert.match(text(tree), /检索未完成 · 招生政策/)
+  assert.match(text(tree), /检索或概括未完成 · 招生政策/)
   assert.equal(nodes(tree).find(n => n.type === 'a').props.href, 'https://example.org/paper')
+})
+
+test('school previews show links only and finished summaries retain all citations', () => {
+  const { EducationResults } = harness().load('components/business/practice/CustomerPreparation')
+  const source = { title: '教学教研', summary: '同济路、宝杨路、双庆路', url: 'https://example.org/1' }
+  const section = { title: '学科教学特点', scope: '示例学校', status: 'pending', source }
+  const render = () => EducationResults({ background: { education_sections: [section] } })
+  assert.doesNotMatch(text(render()), /同济路/)
+  assert.match(text(render()), /生成概括/)
+  section.status = 'found'
+  assert.doesNotMatch(text(render()), /同济路/)
+  section.synthesized = true
+  section.source.summary = '英语教学以主题阅读和课堂讨论为主。'
+  section.references = [{ title: '教研纪要', url: 'https://example.org/2' }]
+  const tree = render()
+  assert.match(text(tree), /主题阅读/)
+  assert.deepEqual(nodes(tree).filter(n => n.type === 'a').map(n => n.props.href),
+    [source.url, section.references[0].url])
+})
+
+test('a school mentioned only in follow-up history starts research without a separate grade or subject', async () => {
+  const h = harness(), searches = []
+  h.client.defaults.adapter = async config => {
+    if (config.url.endsWith('/background/jobs')) {
+      searches.push(JSON.parse(config.data))
+      return reply(config, { job_id: 'school-notes', progress: 0 })
+    }
+    if (config.url.endsWith('/jobs/school-notes')) return reply(config, {
+      status: 'completed', progress: 100, result: { organization: '上海市宝山区杨泰实验中学', sources: [] },
+    })
+    throw new Error(config.url)
+  }
+  const Page = h.load('components/business/practice/CustomerPreparation').default
+  const props = { trainingMode: 'follow_up', starting: false,
+    initialProfile: { history_summary: '孩子就读于杨泰实验中学' }, onStart: async () => {} }
+  h.render(() => Page(props))
+  h.mount()
+  await new Promise(resolve => setTimeout(resolve, 550))
+  await settle()
+  assert.equal(searches.length, 1)
+  assert.match(searches[0].context, /杨泰实验中学/)
 })
 
 test('location without a school triggers public search and allows retry', async () => {

@@ -9,6 +9,7 @@ require('./followUpArchiveScope.test.cjs')
 require('./pendingReview.test.cjs')
 require('./schoolPreparation.test.cjs')
 require('./autoPreparation.test.cjs')
+require('./dailyBriefs.test.cjs')
 require('./backendProxy.test.cjs')
 
 require('./chatMessageIdentity.test.cjs')

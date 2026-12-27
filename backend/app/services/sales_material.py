@@ -12,9 +12,10 @@ from app.services.preparation import PreparationProfile, LABELS, lookup_overview
 from app.services.search import search_via_mcp, search_batch, SearchUnavailable
 from app.services.research_digest import identify_roles, make_plans, summarize, entity_matches, entity_aliases
 from app.services.education_research import (
-    DISTRICTS, area_only, plan_education, reliable_figures, collect_sections, trusted_host,
+    DISTRICTS, area_only, plan_education, reliable_figures, collect_sections, select_sources, summarize_sections,
+    resolution_context, school_queries, usable_summary,
 )
-from app.services.school_context import local_school_name, is_school, school_search_name, school_result_matches, resolve_school_name, school_official_url, school_registry_entry, _stage
+from app.services.school_context import clean_school_hint, school_in_notes, local_school_name, is_school, school_search_name, school_result_matches, resolve_school_name, school_official_url, school_registry_entry, school_evidence, school_needs_confirmation, _stage
 
 _RESEARCH_IN_FLIGHT: dict[tuple, asyncio.Task[dict]] = {}
 _RESEARCH_LISTENERS: dict[tuple, dict] = {}
@@ -37,12 +38,14 @@ class EducationSection(BaseModel):
     title: str = Field(max_length=40)
     scope: str = Field(max_length=100)
     source: MaterialSource | None = None
+    synthesized: bool = False  # Older saved sessions contain search excerpts only.
+    references: list[MaterialSource] = Field(default_factory=list, max_length=2)
     status: Literal['found', 'empty', 'failed', 'pending']
 
 
 class MaterialBackground(BaseModel):
     education_scope: str = Field(default='', max_length=300)
-    education_sections: list[EducationSection] = Field(default_factory=list, max_length=8)
+    education_sections: list[EducationSection] = Field(default_factory=list, max_length=9)
     roles: dict[str, str] = Field(default_factory=dict)
     insights: list[MaterialInsight] = Field(default_factory=list, max_length=5)
     digest_version: int = 0
@@ -66,8 +69,12 @@ def search_key(organization, product, needs, target, school=''):
     return '\n'.join(x.strip() for x in values)
 
 
-def public_school_context(profile):
-    return ' '.join(value.strip() for value in (profile.needs, profile.extras) if value.strip())
+def public_school_context(profile, mode='full'):
+    notes = [profile.needs, profile.extras]
+    if mode == 'follow_up' and not (profile.school or profile.organization):
+        notes.extend(note for note in (profile.current_progress, profile.history_summary, profile.follow_up_expectation)
+                     if re.search(r'学校|中学|小学|就读|读书|上学|附中|[一二三四五六七八九十]中', note))
+    return ' '.join(value.strip() for value in notes if value.strip())[:3000]
 
 
 def public_search_key(organization, product, subject, grade, mode, brand_a, brand_b, brand_c, aspect, school='', context=''):
@@ -85,7 +92,7 @@ def background_matches(body: MaterialRequest):
         current = public_search_key(
             p.organization, p.product, p.subject, p.grade, body.training_mode,
             p.price_brand_a, p.price_brand_b, p.price_brand_c, p.price_comparison_aspect, p.school,
-            public_school_context(p))
+            public_school_context(p, body.training_mode))
         grade_only = public_search_key(
             p.organization, p.product, p.subject, p.grade, body.training_mode,
             p.price_brand_a, p.price_brand_b, p.price_brand_c, p.price_comparison_aspect, p.school,
@@ -288,23 +295,29 @@ async def _research(organization='', product='', needs='', target='', training_m
         if progress is not None:
             progress(percent, stage)
 
-    report(5, '正在识别学校与整理搜索词')
+    report(5, '正在用大模型推测学校全称并核对学段')
     supplied_organization = organization
     organization = school.strip() or organization
-    if admissions and area_only(organization):
+    if admissions or school:
+        organization = clean_school_hint(organization)
+    if admissions and area_only(organization) and not (school and organization in ('美兰湖', '杨行')):
         school_context = organization + ' ' + school_context
         organization = ''
+    if not organization and (admissions or training_mode == 'follow_up'):
+        organization = school_in_notes(school_context) or school_in_notes(needs)
     school_hint = organization
+    school_request = admissions or bool(school) or (training_mode == 'follow_up' and bool(school_hint))
+    variants = []
     # Resolve the school before building search plans. Short names such as 至德
     # do not contain 学校/中学 and otherwise get treated as companies.
-    school_resolution_attempted = bool((admissions or school) and organization)
+    school_resolution_attempted = bool(school_request and organization)
     pre_resolved_school = ''
     if school_resolution_attempted:
-        # Keep time for all topic searches within the 18-second job budget.
-        context = ' '.join((target, school_context, needs, product))
+        # Reserve time for topic searches and model synthesis.
+        context = resolution_context(target, school_context, needs, product)
         try:
             pre_resolved_school = await asyncio.wait_for(
-                resolve_school_name(organization, search_via_mcp, context=context), timeout=4.5)
+                resolve_school_name(organization, search_via_mcp, context=context, variants=variants), timeout=6)
         except asyncio.TimeoutError:
             pre_resolved_school = local_school_name(organization, context)
     if pre_resolved_school:
@@ -349,10 +362,10 @@ async def _research(organization='', product='', needs='', target='', training_m
             roles = dict(customer=organization, seller='', product=product, need=needs, target=target, subject=needs)
         else:
             roles = await identify_roles(organization, product, needs, target)
-        if school:
+        if school_request:
             roles['customer'] = organization
         plans = make_plans(roles)
-    education_customer = admissions or bool(school) or is_school(roles.get('customer')) or any(term in product + target for term in ('课程', '教培', '学生', '家长', '辅导', '年级'))
+    education_customer = school_request or is_school(roles.get('customer')) or any(term in product + target for term in ('课程', '教培', '学生', '家长', '辅导', '年级'))
     resolved_school = roles.get('customer') or ''
     if education_customer and resolved_school:
         resolved_school = (pre_resolved_school if school_resolution_attempted else await resolve_school_name(
@@ -378,9 +391,11 @@ async def _research(organization='', product='', needs='', target='', training_m
                 f'"{resolved_school}" site:{official_host} 学校 简介 办学',
                 roles.get('customer') or resolved_school, []))
     directions, education_scope, exam_city = [], '', ''
-    if admissions or school:
+    if school_request:
         directions, education_scope = plan_education(
             resolved_school, school_context, target, needs if admissions else '', product)
+        if school_needs_confirmation(school_hint, resolved_school, resolution_context(target, school_context, needs, product)):
+            education_scope = f'“{school_hint}”可能对应多所学校或存在错字，请核实校名和校区。' + education_scope
         region = directions[0].region
         exam_city = '上海' if region in DISTRICTS else region.removesuffix('市')
         if exam_city:
@@ -392,8 +407,14 @@ async def _research(organization='', product='', needs='', target='', training_m
             plans = [p for p in plans if p[0] != '机构背景' or 'site:' in p[1]]
         if not resolved_school and school_hint:
             education_scope = '学校简称待核实。' + education_scope
-    queries = [p[1] for p in plans] + [d.query for d in directions]
-    report(30, '正在检索学校和区域的 8 项资料' if directions else '正在检索公开资料')
+            if training_mode == 'follow_up' and re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9]{2,40}', school_hint):
+                # Search the supplied spelling too. Unverified leads can never
+                # silently turn regional facts into findings about this school.
+                discovery, _ = plan_education(school_hint, school_context, target, needs, product)
+                plans.extend(('待核实学校线索', d.query, '', []) for d in discovery if d.school)
+    supplements = school_queries(resolved_school, variants, directions) if directions and resolved_school else []
+    queries = [p[1] for p in plans] + [d.query for d in directions] + supplements
+    report(30, '正在检索学校和区域的 9 项资料' if directions else '正在检索公开资料')
     finished_searches = 0
     async def search(query):
         nonlocal finished_searches
@@ -427,13 +448,13 @@ async def _research(organization='', product='', needs='', target='', training_m
             finished_searches += 1
             report(30 + int(50 * finished_searches / max(1, len(queries))),
                    f'已完成 {finished_searches}/{len(queries)} 项公开检索')
-    partial_rows = [None] * len(directions)
+    candidates = [None] * len(directions)
 
     async def search_direction(index, direction):
         rows = await search(direction.query)
-        partial_rows[index] = rows
+        candidates[index] = select_sources(direction, rows) if isinstance(rows, list) else rows
         if on_sources:
-            partial_sections = collect_sections(directions, partial_rows)
+            partial_sections = collect_sections(directions, candidates)
             partial_sources = [section['source'] for section in partial_sections if section['source']]
             on_sources(dict(
                 organization=resolved_school or organization, education_scope=education_scope,
@@ -444,9 +465,22 @@ async def _research(organization='', product='', needs='', target='', training_m
 
     results = await asyncio.gather(
         *(search(p[1]) for p in plans),
-        *(search_direction(i, direction) for i, direction in enumerate(directions)))
-    outcomes, topic_rows = results[:len(plans)], results[len(plans):]
-    sections = collect_sections(directions, topic_rows)
+        *(search_direction(i, direction) for i, direction in enumerate(directions)),
+        *(search(query) for query in supplements))
+    end = len(plans) + len(directions)
+    outcomes, topic_rows = results[:len(plans)], results[len(plans):end]
+    pool = []
+    if supplements:
+        # A school profile may include curriculum facts; a paper may document
+        # the school's exam. Re-check each hit against each topic independently.
+        pool = [row for d, hits in zip(directions, topic_rows) if d.school and isinstance(hits, list)
+                for row in hits]
+        pool.extend(row for hits in results[end:] if isinstance(hits, list) for row in hits)
+        for i, direction in enumerate(directions):
+            if direction.school:
+                selected = select_sources(direction, pool)
+                if selected:
+                    candidates[i] = selected
     if directions and resolved_school:
         # Share the school profile query with the legacy overview and PDF pipeline.
         plans.append(('机构背景', directions[0].query, roles['customer'], []))
@@ -551,31 +585,58 @@ async def _research(organization='', product='', needs='', target='', training_m
             if overview is None:
                 overview = {key: source[key] for key in ('title', 'summary', 'url')}
             gaps = [gap for gap in gaps if not gap.startswith('机构背景：')]
-    if sections and resolved_school:
-        # A verified school site from the site-specific query outranks a third-party profile.
-        current = sections[0]['source']
-        if current and not trusted_host(resolved_school, current['publisher']):
-            official = next((s for s in sources if s['topic'] == '机构背景' and
-                             trusted_host(resolved_school, s['publisher'])), None)
-            if official:
-                sections[0]['source'] = dict(official, summary=official['summary'][:180])
-    if sections and resolved_school and not sections[0]['source']:
-        school_source = next((s for s in sources if s['topic'] == '机构背景' and
-                              (s['publisher'] in ('宝山区教育局', '学校官网') or
-                               any(t in s['summary'] for t in ('简介', '概况', '办学', '创建', '成立', '学校介绍')))), None)
-        if school_source:
-            sections[0].update(status='found', source=dict(school_source, summary=school_source['summary'][:180]))
+    if directions and resolved_school:
+        # Always include the authority's dated entry, even when an SEO page
+        # already qualified as an organization source. It is evidence for the model.
+        profiles = [dict(source, snippet=source['summary']) for source in sources
+                    if source['topic'] == '机构背景']
+        entry = school_registry_entry(resolved_school)
+        if entry:
+            profiles.append(dict(title='宝山区教育局学校名录', registry=True,
+                                 url=entry['source'], date=entry['published'],
+                                 snippet=f"上海市宝山区教育局学校名录（{entry['published']}）"
+                                         f" 学校名称：{resolved_school} 办学层次：{entry['kind']}"))
+        profiles.extend(school_evidence(resolved_school, '学校基本信息'))
+        for i, direction in enumerate(directions):
+            if direction.school and direction.title == '学生考勤制度':
+                extra = school_evidence(resolved_school, direction.title)
+                if extra:
+                    candidates[i] = select_sources(direction, extra + pool)
+        selected = select_sources(directions[0], profiles + pool)
+        if selected:
+            candidates[0] = selected
     if education_customer and (not resolved_school or not sources):
         general = general_education_source(target, needs, product, school_context)
         if general and not any(source['topic'] == '通用课程参考' for source in sources):
             sources.insert(0, general)
     if any(s in product for s in ('数学','英语','语文','物理','化学','生物')):
         gaps.append('课程难度需核对课程或试题原文；不能根据学校名气或检索摘要推断。')
-    # Preserve one source per direction even if the general result list is full.
+    # Run the school topic synthesis alongside the optional general digest. Do not
+    # recycle rejected school snippets in the supplementary school/price panel.
+    report(92, '正在使用大模型核对来源并概括资料')
+    verified_sources = [s for s in sources if s['topic'] != '待核实学校线索'
+                        and not (directions and s['topic'] in ('机构背景', '相关业务与需求'))]
+    if training_mode == 'price_objection':
+        sections = await summarize_sections(directions, candidates)
+    else:
+        if verified_sources and on_sources and not directions:
+            on_sources(dict(organization=resolved_school or organization, overview=overview,
+                            sources=verified_sources[:12], digest_version=1,
+                            insights=[dict(title='已找到的公开来源', summary='可先打开原文，核对适用年级和课程范围。',
+                                           sources=verified_sources[:4])],
+                            checked_at=datetime.now(timezone.utc).isoformat(),
+                            notice='公开来源仅供参考，请以原文为准。'))
+        sections, insights = await asyncio.gather(
+            summarize_sections(directions, candidates), summarize(roles, verified_sources[:12]))
     education = dict(education_scope=education_scope, education_sections=sections)
     if sections:
-        extras = []
+        # The practice persona and topic generator also consume overview and sources.
+        # Keep link metadata for unselected school pages, without feeding the raw text back in.
+        overview = sections[0]['source'] if resolved_school else None
+        sources = [dict(s, summary=overview['summary'] if overview and s['url'] == overview['url'] else '')
+                   if s['topic'] in ('机构背景', '相关业务与需求') else s for s in sources]
         existing_urls = {s['url'] for s in sources}
+        extras = []
         for section in sections:
             source = section['source']
             if not source or source['url'] in existing_urls:
@@ -605,21 +666,11 @@ async def _research(organization='', product='', needs='', target='', training_m
             'notice': '已按 A/B 品牌分别整理明确出现的金额；单位不一致时不自动计算差价，未出现的品牌价格不会由模型补造。',
         }
         school_sources = [source for source in sources if source.get('topic') == '机构背景']
-        insights = _school_insights(school_sources)
+        insights = [] if sections else _school_insights(school_sources)
         if not school_sources:
             gaps.append('学校背景：暂未检索到可核验的公开资料，请检查学校全称或重新检索。')
     else:
-        report(92, '正在使用大模型概括资料')
-        verified_sources = [source for source in sources if source['topic'] != '待核实学校线索']
-        if verified_sources and on_sources:
-            on_sources(dict(**education, organization=resolved_school or organization, overview=overview,
-                            sources=verified_sources[:12], digest_version=1,
-                            insights=[dict(title='已找到的公开来源', summary='可先打开原文，核对适用年级和课程范围。',
-                                           sources=verified_sources[:4])],
-                            checked_at=datetime.now(timezone.utc).isoformat(),
-                            notice='公开来源仅供参考，请以原文为准。'))
-        insights = await summarize(roles, verified_sources[:12])
-        if verified_sources and not insights:
+        if verified_sources and not insights and not sections:
             insights = [dict(title='可直接查阅的公开资料',
                 summary='大模型暂未完成可靠概括；以下是已找到的原文来源，请按适用年级和地区核对。',
                 caveat='仅展示来源，不推断学校或课程事实。', sources=verified_sources[:4])]
@@ -629,7 +680,7 @@ async def _research(organization='', product='', needs='', target='', training_m
                 summary='以下公开网页提到了输入的学校名称，但尚不能确认其正式校名或学段。请打开原文核对。',
                 caveat='仅供查找线索，不作为已核实的学校事实。', sources=leads))
     report(98, '正在完成资料整理')
-    if sources and not insights:
+    if sources and not insights and not sections:
         gaps.append('已检索到资料，但暂未完成可靠概括，请重试；未将零散摘要充作整理结果。')
     return dict(**education, organization=resolved_school or roles.get('customer') or organization, overview=overview,
         roles=roles, insights=insights, digest_version=1, sources=sources[:12], gaps=list(dict.fromkeys(gaps))[:10],
@@ -657,7 +708,17 @@ def render_material(body: MaterialRequest):
     doc = SimpleDocTemplate(out, pagesize=A4, rightMargin=42, leftMargin=42, topMargin=42, bottomMargin=42, title='销售准备资料')
     story = [Paragraph('销售准备资料', heading)]
     def para(text): return Paragraph(escape(str(text)).replace('\n','<br/>'), style)
-    if body.background.checked_at:
+    # Keep unfinished searches and empty headings out of saved practice materials.
+    education = body.background.education_sections
+    school_report = bool(education) or body.training_mode == 'follow_up'
+    ready = [section for section in education
+             if section.status == 'found' and section.synthesized and section.source and usable_summary(section.source.summary)]
+    insights = body.background.insights
+    if school_report:
+        insights = [item for item in insights if usable_summary(item.summary) and item.title not in (
+            '已找到的公开来源', '可直接查阅的公开资料', '待核实学校线索')]
+    has_public = not school_report or bool(ready or insights)
+    if has_public and body.background.checked_at:
         story.append(para('公开资料查询时间：' + body.background.checked_at))
     from app.services.sales_suggestions import fallback_suggestions
     p = body.profile
@@ -672,24 +733,12 @@ def render_material(body: MaterialRequest):
         'rejection': '先征求继续沟通的许可。对方明确拒绝时礼貌结束，不再追问。',
         'follow_up': '确认上次沟通后的一项变化，并确认是否需要再次联系。',
     }.get(body.training_mode, '请客户举一个具体例子，复述需求并请对方确认，再讨论下一步。')
-    from app.services import books as book_methods
-    outline = book_methods.preparation_outline(body.profile.model_dump(), body.training_mode)
-    if outline["question"]:
+    from app.services.books import should_pause_contact
+    if not should_pause_contact(p.model_dump()):
         story.append(para('练完自查：' + focus))
         story.append(para('根据对方回应选一句，等对方说完再追问。'))
         for item in fallback_suggestions(body):
             story.append(para(f"【{item['title']}】{item['speech']}"))
-    story.append(Paragraph('方法参考', heading))
-    story.append(para(f"优先参考{outline['book_title']}：{outline['why']}"))
-    story.append(para('建议开场：' + outline['opening']))
-    if outline['question']:
-        story.append(para('关键追问：' + outline['question']))
-    else:
-        story.append(para('暂停主动联系，不再追问。'))
-    if outline['alternatives']:
-        story.append(para('补充参考：' + '、'.join(outline['alternatives'])))
-    story.append(para('价格、优惠、退费、师资和学习成果均须核对机构资料，缺少依据时标记为待确认。'))
-    story.append(para('可能异议的参考回复：' + outline['reply']))
     story.append(Paragraph('一、用户确认的信息', heading))
     profile_values = body.profile.model_dump()
     display_labels = dict(LABELS)
@@ -738,40 +787,35 @@ def render_material(body: MaterialRequest):
         story.append(para('优先使用用户确认信息和下方带来源的公开资料；没有来源的报价、折扣、竞品价格和优惠必须标为待核实。'))
         story.append(para('可准备的角度：费用构成、总成本、适用方案、可验证案例、付款条件和下一步确认。'))
         story.append(para('本资料不会自动推荐降价，也不能把公开检索摘要当成客户预算或竞品报价。'))
-        story.append(Paragraph('三、公开检索资料', heading))
-    else:
-        story.append(Paragraph('二、公开检索资料', heading))
-
-    if body.background.digest_version:
-        if body.background.education_sections:
+    if has_public:
+        story.append(Paragraph(('三' if body.training_mode == 'price_objection' else '二') + '、公开检索资料', heading))
+    if has_public and (school_report or body.background.digest_version):
+        if ready:
             story.append(para('学校与区域考情｜' + body.background.education_scope))
-            for section in body.background.education_sections:
-                label = f'{section.title}（{section.scope}）'
-                source = section.source
-                if not source:
-                    story.append(para(label + (' · 仍在检索，生成时尚未返回' if section.status == 'pending' else ' · 检索未完成' if section.status == 'failed' else ' · 暂无可靠公开资料')))
-                    continue
-                story.append(para(label + ' · ' + source.summary))
-                link = '｜'.join((source.title if source.summary != source.title else '查看原文', source.publisher, source.date or '日期未提供'))
-                story.append(Paragraph('<link href="' + escape(str(source.url), quote=True) + '" color="blue">' + escape(link) + '</link>', style))
-            story.append(para('以上为公开检索摘要。区域资料仅供参考，升学数据和政策请核对原文及适用年份。'))
-        if body.background.overview and not body.background.education_sections:
+            for section in ready:
+                label = f'{section.title}｜{section.scope}'
+                story.append(para(label + ' · ' + section.source.summary))
+                for source in [section.source, *section.references]:
+                    link = '｜'.join(filter(None, (source.title, source.publisher, source.date)))
+                    story.append(Paragraph('<link href="' + escape(str(source.url), quote=True) + '" color="blue">' + escape(link) + '</link>', style))
+            story.append(para('以上内容由大模型根据公开检索资料概括。区域资料仅供参考，升学数据和政策请核对原文及适用年份。'))
+        if body.background.overview and not school_report:
             story.append(para('机构背景｜' + body.background.overview.title))
             story.append(para(body.background.overview.summary))
             story.append(Paragraph('<link href="' + escape(str(body.background.overview.url), quote=True) + '" color="blue">查看机构背景来源</link>', style))
-        elif body.background.basic_background and not body.background.education_sections:
+        elif body.background.basic_background and not school_report:
             story.append(para(body.background.basic_background))
-        if not body.background.insights and not body.background.education_sections:
+        if not body.background.insights and not school_report:
             story.append(para('暂无可靠的整合结果，请查看下方核实说明。'))
-        for i, item in enumerate(body.background.insights, 1):
+        for i, item in enumerate(insights, 1):
             story.append(para(f'{i}. {item.title}'))
             story.append(para(item.summary))
 
             for source in item.sources:
-                label = source.title + '｜' + (source.date or '日期未提供')
+                label = '｜'.join(filter(None, (source.title, source.date)))
                 story.append(Paragraph('<link href="' + escape(str(source.url), quote=True) + '" color="blue">' + escape(label) + '</link>', style))
             story.append(Spacer(1, 8))
-    else:
+    elif has_public:
         rows = ([body.background.overview] if body.background.overview else []) + body.background.sources
         if not rows:
             story.append(para('本次检索暂无可引用的公开资料。' if body.background.search_key else '本次仅使用已填写的资料，尚未检索公开来源。'))
@@ -781,10 +825,12 @@ def render_material(body: MaterialRequest):
             story.append(para(f'来源：{row.publisher or urlsplit(str(row.url)).hostname}｜发布日期：{row.date or "未提供"}'))
             story.append(Paragraph('<link href="' + escape(str(row.url), quote=True) + '" color="blue">查看来源原文</link>', style))
             story.append(Spacer(1,8))
-    for gap in body.background.gaps:
-        if any(word in gap for word in ('失败', '超时', '重试', '未完成', '不可用')):
-            story.append(para(gap))
-    story.append(para('信息可能不准确或存在时效差异，请仔细甄别，并以来源原文及机构最新公布的信息为准。'))
+    if not school_report:
+        for gap in body.background.gaps:
+            if any(word in gap for word in ('失败', '超时', '重试', '未完成', '不可用')):
+                story.append(para(gap))
+    if has_public:
+        story.append(para('信息可能不准确或存在时效差异，请仔细甄别，并以来源原文及机构最新公布的信息为准。'))
     def footer(canvas, document):
         canvas.setFont(font,9); canvas.drawRightString(A4[0]-42,22,f'第 {document.page} 页')
     doc.build(story,onFirstPage=footer,onLaterPages=footer)

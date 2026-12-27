@@ -21,6 +21,7 @@ export interface BriefSummary {
   title: string
   industry: string | null
   keywords: string | null
+  headline?: string
   item_count: number
   takeaway_count: number
   status: string
@@ -50,6 +51,9 @@ export interface BriefSubscriptionsUpdate {
 }
 
 export interface TodayBriefs {
+  unread_count: number
+  subscribed: number
+  delivery: Record<string, 'scheduled' | 'pending' | 'running' | 'empty' | 'failed' | 'ready' | 'disabled'>
   date: string
   industries: Record<string, BriefSummary[]>
 }
@@ -80,8 +84,22 @@ const api = {
     await axios.delete(`${API_BASE}/briefs/${id}`)
   },
 
-  pdfUrl(id: string): string {
-    return `${API_BASE}/briefs/${id}/pdf`
+  async downloadPdf(id: string): Promise<void> {
+    const response = await axios.get(API_BASE + '/briefs/' + id + '/pdf', { responseType: 'blob' })
+    const url = URL.createObjectURL(response.data)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = 'industry-brief-' + id + '.pdf'
+    anchor.click()
+    setTimeout(() => URL.revokeObjectURL(url), 30000)
+  },
+
+  async catchUp() {
+    await axios.post(API_BASE + '/briefs/catch-up')
+  },
+
+  async markTodayRead() {
+    await axios.post(API_BASE + '/briefs/today/read')
   },
 
   async getToday(): Promise<TodayBriefs> {
@@ -100,7 +118,7 @@ const api = {
   },
 
   async refreshBriefs(): Promise<BriefSummary[]> {
-    const response = await axios.post(`${API_BASE}/briefs/refresh`)
+    const response = await axios.post(`${API_BASE}/briefs/refresh`, {}, { timeout: 240000 })
     return response.data
   },
 

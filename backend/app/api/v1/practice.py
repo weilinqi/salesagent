@@ -478,13 +478,9 @@ async def list_topics(session_id: UUID, db: Session = Depends(get_db)):
     session = db.query(PracticeSession).filter(PracticeSession.id == str(session_id)).first()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
-    from app.services import books as book_methods
     filled = _filled_slot_codes(db, session)
     rows = _session_topics(db, session_id)
-    context = session.customer_context or {}
-    method = book_methods.preparation_outline(
-        context.get("preparation") or {}, context.get("training_mode", "full"))
-    return {**_checklist(rows, filled), "method": method}
+    return _checklist(rows, filled)
 
 
 @router.post("/sessions/{session_id}/topics/generate")
@@ -494,14 +490,11 @@ async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_d
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
 
-    from app.services import books as book_methods
     context = session.customer_context or {}
-    method = book_methods.preparation_outline(
-        context.get("preparation") or {}, context.get("training_mode", "full"))
     existing = _session_topics(db, session_id)
     if existing:
         filled = _filled_slot_codes(db, session)
-        return {**_checklist(existing, filled), "generated": False, "method": method}
+        return {**_checklist(existing, filled), "generated": False}
 
     profile = context.get("preparation") or {}
     background = context.get("preparation_background")
@@ -516,7 +509,7 @@ async def generate_topics_endpoint(session_id: UUID, db: Session = Depends(get_d
     db.commit()
 
     rows = _session_topics(db, session_id)
-    return {**_checklist(rows, _filled_slot_codes(db, session)), "generated": True, "method": method}
+    return {**_checklist(rows, _filled_slot_codes(db, session)), "generated": True}
 
 
 @router.patch("/topics/{topic_id}")
@@ -1291,7 +1284,9 @@ async def _prepare_background_result(body: BackgroundRequest, progress=None):
                 sections = preview.get('education_sections') or []
                 pending = sum(s.get('status') == 'pending' for s in sections)
                 percent = 30 + int(50 * (len(sections) - pending) / len(sections)) if sections else 92
-                stage = '资料陆续返回，正在补充其余方向' if pending else '已找到公开来源，正在整理摘要'
+                stage = ('资料陆续返回，正在补充其余方向'
+                         if any(s.get('status') == 'pending' and not s.get('source') for s in sections)
+                         else '正在用大模型核对并概括各主题')
                 progress(percent, stage, {**preview, 'search_key': key})
             options['on_sources'] = publish
     if body.context.strip():
@@ -1349,7 +1344,8 @@ async def start_background_job(body: BackgroundRequest):
 
     async def run():
         try:
-            job['result'] = await asyncio.wait_for(_prepare_background_result(body, update), timeout=18)
+            job['result'] = await asyncio.wait_for(
+                _prepare_background_result(body, update), timeout=35 if body.public_only else 18)
             job.update(status='completed', progress=100, stage='搜索完成')
         except asyncio.CancelledError:
             job.update(status='failed', stage='搜索任务已中断')
@@ -1387,24 +1383,12 @@ async def preview_customer(body: PreparationRequest):
 
 from app.services.sales_material import MaterialRequest, render_material, background_matches
 
-@router.post("/preparation/method")
-def preparation_method(body: MaterialRequest):
-    from app.services import books
-    profile = body.profile.model_dump()
-    outline = books.preparation_outline(profile, body.training_mode)
-    if body.training_mode == "follow_up":
-        outline["contact"] = books.follow_up_advice(profile)
-    return outline
-
-
 @router.post("/preparation/topics")
 async def preview_topics(body: MaterialRequest):
     if not background_matches(body):
         raise HTTPException(status_code=422, detail="请更新与当前资料相符的公开检索结果。")
-    from app.services import books as book_methods
     profile = {**body.profile.model_dump(), "training_mode": body.training_mode}
-    return {"topics": await prepare_topics(profile, body.background.model_dump()),
-            "method": book_methods.preparation_outline(profile, body.training_mode)}
+    return {"topics": await prepare_topics(profile, body.background.model_dump())}
 
 
 @router.post('/preparation/material.pdf')

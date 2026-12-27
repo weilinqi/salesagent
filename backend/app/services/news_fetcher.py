@@ -1,28 +1,13 @@
-"""
-News Fetcher Service — 真实新闻源（无需 API key）
-
-多源聚合：
-  1. Google News RSS (zh-CN, 任意行业关键词) — 主要源
-  2. 36kr / 虎嗅 / IT之家 / 财新 — 中文科技/商业垂类
-
-每条 news item 形如：
-    {
-      "title": "...",
-      "url": "https://...",
-      "source": "财新网",          # 来自 RSS <source>
-      "source_level": "L2",        # 自动分级
-      "published_at": "2026-06-08T09:30:00Z",  # ISO8601
-      "raw_excerpt": "..."         # 1-2 句原文摘要
-    }
-
-"""
+"""Fetch public RSS and education bulletins, then filter by topic, freshness and keywords."""
 import asyncio
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import urlsplit
+
+from app.services.education_news import education_news, TOPIC
 
 import httpx
 
@@ -33,6 +18,7 @@ SOURCE_LEVEL_MAP: Dict[str, str] = {
     # L1
     "people.com.cn": "L1", "xinhuanet.com": "L1", "gov.cn": "L1",
     # L2 主流权威
+    "chinanews.com": "L2", "chinanews.com.cn": "L2",
     "caixin.com": "L2", "reuters.com": "L2", "bloomberg.com": "L2",
     "ft.com": "L2", "wsj.com": "L2", "bbc.com": "L2",
     "peopleapp.com": "L2", "gmw.cn": "L2",
@@ -47,7 +33,7 @@ SOURCE_LEVEL_MAP: Dict[str, str] = {
     "weibo.com": "L4", "zhihu.com": "L4", "bilibili.com": "L4",
 }
 
-# 行业 → 推荐 RSS 源（多源时优先用 Google News 关键词搜索）
+# 行业 → 推荐 RSS 源（按行业筛选）
 INDUSTRY_RSS_HINTS: Dict[str, List[str]] = {
     "制造业": [
         "https://www.chinanews.com/rss/finance.xml",   # 财经/制造业公司新闻
@@ -115,10 +101,10 @@ def _classify_source(url: str) -> tuple[str, str]:
 
     # 已知域名直接查表
     for domain, level in SOURCE_LEVEL_MAP.items():
-        if host.endswith(domain):
+        if host == domain or host.endswith("." + domain):
             # 取 subdomain 作为来源名
             parts = host.split(".")
-            return (parts[0] or host, level)
+            return ("中新网" if domain.startswith("chinanews.") else parts[0] or host, level)
 
     # Google News 源 (e.g. news.google.com)
     if "google.com" in host:
@@ -161,7 +147,8 @@ def _is_recent(iso_date: Optional[str], hours: int = 48) -> bool:
         dt = datetime.fromisoformat(iso_date.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return dt > datetime.now(timezone.utc) - timedelta(hours=hours)
+        now = datetime.now(timezone.utc)
+        return now - timedelta(hours=hours) < dt <= now
     except Exception:
         return False
 
@@ -217,7 +204,7 @@ async def _fetch_rss(client: httpx.AsyncClient, url: str, timeout: int = 10) -> 
             source_name, _ = _classify_source(link)
         source_level = _classify_source(source_url or link)[1] if (source_url or link) else "L3"
 
-        if not title or not link:
+        if not title or urlsplit(link).scheme not in ('http', 'https'):
             continue
 
         items.append({
@@ -233,69 +220,67 @@ async def _fetch_rss(client: httpx.AsyncClient, url: str, timeout: int = 10) -> 
 
 async def fetch_industry_news(industry: str, keywords: Optional[str] = None,
                               hours: int = 48, max_items: int = 10) -> List[Dict[str, Any]]:
-    """
-    主入口：按行业 + 关键词从多源抓取近 48 小时新闻。
-
-    1. 查 INDUSTRY_RSS_HINTS 拿推荐 RSS 源
-    2. 用户提供的 keywords 暂作"主题过滤"——只保留标题/摘要中含关键词的条目
-    3. 并发抓所有源，按 published_at 倒排
-    4. 按 URL 去重，取最近 max_items 条
-    5. 过滤掉太老的（超过 hours 小时）
-
-    Returns: list of news items 形如：
-        {
-          "title": str,
-          "url": str,
-          "source": str,
-          "source_level": "L1"|"L2"|"L3"|"L4",
-          "published_at": ISO8601 str,
-          "raw_excerpt": str (1-2 句)
-        }
-    """
     # 拿 RSS 源
     feed_urls = list(INDUSTRY_RSS_HINTS.get(industry, INDUSTRY_RSS_HINTS["通用"]))
 
     # 关键词过滤（如果不传，就不过滤）
     keyword_filter = (keywords or "").strip()
-    keyword_filter_tokens = [t for t in keyword_filter.split() if t] if keyword_filter else []
+    keyword_filter_tokens = [t for t in re.split(r"[\s,，;；、]+", keyword_filter) if t] if keyword_filter else []
 
     # 并发抓
     async with httpx.AsyncClient(
         headers={"User-Agent": "Mozilla/5.0 (SalesAgent/1.0) NewsBot"},
         timeout=10.0,
     ) as client:
-        results = await asyncio.gather(
-            *[_fetch_rss(client, url) for url in feed_urls],
-            return_exceptions=True,
-        )
+        feeds = [_fetch_rss(client, url) for url in feed_urls]
+        if industry == "教育培训":
+            feeds.append(education_news(client, keyword_filter, hours))
+        results = await asyncio.gather(*feeds, return_exceptions=True)
 
-    all_items: List[Dict[str, Any]] = []
-    for r in results:
-        if isinstance(r, Exception):
-            continue
-        all_items.extend(r)
+    all_items = [item for batch in results if isinstance(batch, list) for item in batch]
+    if not all_items:
+        raise RuntimeError("No usable news sources")
+    # Many feeds are general-interest or shared between unrelated subscriptions.
+    industry_terms = {
+        "教育培训": TOPIC,
+        "科技软件": re.compile("人工智能|软件|模型|科技|芯片|算力|云计算|数据库|机器人|操作系统|编程|开源|半导体|数据中心|AI|SaaS", re.I),
+        "制造业": re.compile("制造|工厂|工业|生产线|机器人|汽车|零部件|机床|装备|芯片"),
+        "金融": re.compile("证券|金融|保险|股票|股市|债券|央行|银行|基金|融资|利率|汇率|贷款"),
+        "医疗健康": re.compile("医疗|医药|医院|药品|诊疗|健康|疾病|医保|疫苗|临床"),
+        "零售电商": re.compile("零售|电商|商超|消费|网购|购物|带货|门店|商场"),
+        "建筑工程": re.compile("建筑|工程|基建|施工|地产|住房|建材|城建"),
+        "物流运输": re.compile("物流|运输|航运|快递|货运|航班|铁路|航空|港口|配送"),
+        "能源化工": re.compile("能源|化工|石油|天然气|光伏|煤炭|电力|储能|风电|电池"),
+    }
+    pattern = industry_terms.get(industry)
+    if pattern:
+        all_items = [i for i in all_items if pattern.search(i["title"])]
 
     # 关键词过滤：用户给的关键词至少匹配一个 token；空则跳过此步
     if keyword_filter_tokens:
         def _match(it: Dict[str, Any]) -> bool:
-            hay = (it.get("title", "") + " " + it.get("raw_excerpt", "")).lower()
+            hay = (it.get("title", "") + " " + it.get("raw_excerpt", "") + " " + it.get("source", "")).lower()
             return any(tok.lower() in hay for tok in keyword_filter_tokens)
         all_items = [it for it in all_items if _match(it)]
 
+    if industry == "教育培训":
+        all_items.sort(key=lambda i: i["source_level"] == "L1", reverse=True)
     # 按 URL 去重
     seen = set()
+    titles = set()
     deduped: List[Dict[str, Any]] = []
     for it in all_items:
         u = it.get("url", "")
-        if not u or u in seen:
+        if not u or u in seen or it["title"] in titles:
             continue
         seen.add(u)
+        titles.add(it["title"])
         # 时效性过滤
         if not _is_recent(it.get("published_at"), hours=hours):
             continue
         deduped.append(it)
 
     # 按 published_at 倒排
-    deduped.sort(key=lambda x: x.get("published_at") or "", reverse=True)
+    deduped.sort(key=lambda x: (industry == "教育培训" and x["source_level"] == "L1", x["published_at"]), reverse=True)
 
     return deduped[:max_items]

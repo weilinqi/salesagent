@@ -56,7 +56,8 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
                    new=AsyncMock(return_value={'candidates': [high]})) as model:
             resolved = await resolve_school_name('华二紫竹', search, '初三孩子，9年级数学，计划高中衔接课程')
         self.assertEqual(resolved, current)
-        model.assert_not_awaited()
+        model.assert_awaited_once()
+        self.assertEqual(model.await_args.args[1]['school_hint'], '华二紫竹')
         search.assert_not_awaited()
         self.assertEqual(school_search_name('上海民办华二紫竹双语学校'), current)
         self.assertFalse(school_result_matches(current, high + '高中学校简介'))
@@ -100,12 +101,21 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
                 row = {'title': full, 'snippet': full + '学校简介，介绍办学情况。', 'url': url}
                 search = AsyncMock(return_value=[row])
                 with patch('app.services.research_digest.ask_json',
-                           new=AsyncMock(return_value={'candidates': [
-                               '上海市至德中学' if short == '至德' else full]})) as model, \
+                           new=AsyncMock(side_effect=[
+                               {'candidates': ['上海市至德中学' if short == '至德' else full]},
+                               {'items': []},  # A generic profile heading has no facts to summarize.
+                               {'summary': ''},  # A second pass on a local official record may abstain too.
+                           ])) as model, \
                      patch('app.services.sales_material.search_via_mcp', new=search), \
                      patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
                     result = await research(short, '数学课', '数学', '8', admissions=True)
-                model.assert_awaited_once()
+                retry = short in ('复附', '至德')
+                self.assertEqual(model.await_count, 3 if retry else 2)
+                if retry:
+                    self.assertIn(full, model.await_args_list[-1].args[1]['evidence'])
+                self.assertEqual(model.await_args_list[0].args[1]['school_hint'], short)
+                self.assertEqual(model.await_args_list[1].args[1]['groups'][0]['scope'], full)
+                self.assertIsNone(result['education_sections'][0]['source'])
                 self.assertEqual(result['organization'], full)
                 self.assertTrue(any(source['topic'] == '机构背景' and source['url'] == url
                                     for source in result['sources']))
@@ -325,7 +335,10 @@ class SchoolContextTests(unittest.IsolatedAsyncioTestCase):
         async def roles(org, product, needs, target):
             return dict(customer=org, seller='', product=product, need=needs, target=target)
         search = AsyncMock(return_value=rows)
-        with patch('app.services.sales_material.identify_roles', side_effect=roles), patch('app.services.sales_material.search_via_mcp', new=search), patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
+        with patch('app.services.sales_material.identify_roles', side_effect=roles), \
+             patch('app.services.research_digest.ask_json', new=AsyncMock(return_value={'candidates': ['上海市上海中学'], 'items': []})), \
+             patch('app.services.sales_material.search_via_mcp', new=search), \
+             patch('app.services.sales_material.summarize', new=AsyncMock(return_value=[])):
             result = await research('', '数学课程', '', '高二家长', 'follow_up', school='上中')
         queries = '\n'.join(call.args[0] for call in search.await_args_list)
         self.assertIn('上海市上海中学', queries)

@@ -462,7 +462,7 @@ export const GUIDE_DEMOS: Record<string, GuideDemoTask[]> = {
       title: '订阅每日推送',
       useCase: '希望系统每天自动整理已订阅来源的信息，不需要主动逐个搜索。',
       steps: ['打开“我的订阅”，勾选要关注的行业', '按需填写关键词，让推送更精准', '点击“保存订阅”，确认保存成功'],
-      result: '后台每天 8:30 拉取订阅行业的新闻；也可点击“立即刷新”。',
+      result: '每天北京时间 8:30 更新订阅，错过后当天打开可补发。点“立即刷新”可手动更新。',
       kind: 'settings',
       visual: { frames: [
         shot('brief-subscribe-form', { region: [0, 138, 990, 530], highlight: [296, 165, 182, 88] }),

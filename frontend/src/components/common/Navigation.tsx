@@ -9,6 +9,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { GuideFloatingButton } from '../guide/GuideQuickAccess'
 import axios from 'axios'
+import briefsApi from '../../api/briefs'
 
 const NotificationBell = () => {
   const [unread, setUnread] = useState(0)
@@ -26,9 +27,21 @@ const NotificationBell = () => {
         }
       } catch { /* silent */ }
     }
-    fetch_()
-    const id = setInterval(fetch_, 60000)  // 每分钟拉一次
-    return () => { cancelled = true; clearInterval(id) }
+    const check = () => {
+      if (document.visibilityState === 'hidden') return
+      void fetch_()
+      void briefsApi.catchUp().catch(() => { /* The server also checks periodically. */ })
+    }
+    check()
+    const id = setInterval(fetch_, 60000)
+    document.addEventListener('visibilitychange', check)
+    window.addEventListener('briefs-read', fetch_)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('briefs-read', fetch_)
+    }
   }, [])
 
   const handleClick = () => setOpen(!open)
@@ -37,6 +50,7 @@ const NotificationBell = () => {
       await axios.post('/api/v1/notifications/read-all')
       setUnread(0)
       setItems((prev) => prev.map((i) => ({ ...i, is_read: true })))
+      window.dispatchEvent(new Event('briefs-read'))
     } catch {}
   }
 
@@ -74,9 +88,12 @@ const NotificationBell = () => {
                 <a
                   key={n.id}
                   href={n.link || '#'}
-                  onClick={async () => {
+                  onClick={async event => {
+                    event.preventDefault()
                     try { await axios.post(`/api/v1/notifications/${n.id}/read`) } catch {}
                     if (!n.is_read) setUnread((u) => Math.max(0, u - 1))
+                    setItems(prev => prev.map(item => item.id === n.id ? { ...item, is_read: true } : item))
+                    if (n.link?.startsWith('/') && !n.link.startsWith('//')) window.location.assign(n.link)
                   }}
                   className={`block px-4 py-3 hover:bg-gray-50 ${n.is_read ? '' : 'bg-blue-50/50'}`}
                 >

@@ -106,14 +106,12 @@ const BriefDetailPage = () => {
               )}
             </div>
           </div>
-          <a
-            href={api.pdfUrl(brief.id)}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            onClick={() => api.downloadPdf(brief.id).catch(() => alert('导出失败，请稍后重试。'))}
             className="ml-3 px-4 py-2 bg-primary text-white text-sm rounded-lg hover:bg-primary/90"
           >
             导出 PDF
-          </a>
+          </button>
         </div>
       </header>
 
@@ -129,7 +127,7 @@ const BriefDetailPage = () => {
         {brief.summary && (
           <section className="bg-white rounded-xl shadow-sm p-5">
             <h2 className="text-sm font-semibold text-gray-500 mb-2">
-              简报摘要
+              今日要点
             </h2>
             <p className="text-gray-800 leading-relaxed whitespace-pre-wrap">
               {brief.summary}
@@ -155,7 +153,7 @@ const BriefDetailPage = () => {
         {brief.key_takeaways && brief.key_takeaways.length > 0 && (
           <section className="bg-white rounded-xl shadow-sm p-5">
             <h2 className="text-sm font-semibold text-gray-500 mb-3">
-              给销售的要点
+              客户沟通切入点
             </h2>
             <ul className="space-y-2">
               {brief.key_takeaways.map((t, idx) => (

@@ -1,0 +1,215 @@
+{
+  "schools": [
+    {
+      "name": "上海市三泉学校",
+      "aliases": [
+        "三泉"
+      ],
+      "stages": [
+        "primary",
+        "middle"
+      ],
+      "profile": "上海市三泉学校为静安区属公办学校，实施九年一贯制义务教育，涵盖小学和初中。",
+      "url": "https://www.jingan.gov.cn/main/1e07dc72-394e-4951-ad65-d6aa168681f3/6f0b5118-c36a-49a8-96b6-71793fc3cc95/%E4%B8%8A%E6%B5%B7%E5%B8%82%E4%B8%89%E6%B3%89%E5%AD%A6%E6%A0%A1-2024%E5%B9%B4%E5%8D%95%E4%BD%8D%E9%A2%84%E7%AE%97%E5%85%AC%E5%BC%80.pdf#page=3"
+    },
+    {
+      "name": "上海市宜川中学",
+      "aliases": [
+        "宜川"
+      ],
+      "stages": [
+        "high"
+      ],
+      "profile": "上海市宜川中学为市实验性示范性高中，办学成果涵盖体育、艺术和现代教育技术。",
+      "url": "https://www.shmeea.edu.cn/page/03200/20060417/3334.html"
+    },
+    {
+      "name": "上海市市西中学",
+      "aliases": [
+        "市西"
+      ],
+      "stages": [
+        "high"
+      ],
+      "profile": "上海市市西中学由静安区教育局管理，承担公办高中教育。",
+      "url": "https://www.jingan.gov.cn/main/0e57b08a-02f7-4a3a-ab52-eed7fc204003/b01e47d0-0f08-4335-8b04-efd7d2a1f0ac/2024%E5%B9%B4%E5%BA%A6-%E4%B8%8A%E6%B5%B7%E5%B8%82%E5%B8%82%E8%A5%BF%E4%B8%AD%E5%AD%A6-%E5%86%B3%E7%AE%97%E4%BF%A1%E6%81%AF%E5%85%AC%E5%BC%80.pdf#page=4"
+    },
+    {
+      "name": "上海市彭浦初级中学",
+      "aliases": [
+        "彭初",
+        "彭浦初中"
+      ],
+      "stages": [
+        "middle"
+      ],
+      "profile": "上海市彭浦初级中学为静安区属公办学校，承担初中阶段教育。",
+      "url": "https://www.jingan.gov.cn/main/6256f240-eecb-4ca1-8382-d9d0c03bd1ae/00ae4055-d161-46fc-b2aa-1d84bd794735/%E4%B8%8A%E6%B5%B7%E5%B8%82%E5%BD%AD%E6%B5%A6%E5%88%9D%E7%BA%A7%E4%B8%AD%E5%AD%A6-2022%E5%B9%B4%E5%86%B3%E7%AE%97%E5%85%AC%E5%BC%80.pdf#page=4"
+    },
+    {
+      "name": "上海市风华初级中学",
+      "aliases": [
+        "风华初中",
+        "风华"
+      ],
+      "stages": [
+        "middle"
+      ],
+      "profile": "上海市风华初级中学实施初中义务教育，所在教育集团包括本校和西校等独立学校。",
+      "url": "https://www.jingan.gov.cn/main/0e57b08a-02f7-4a3a-ab52-eed7fc204003/48710493-b3ef-48ce-8181-ff973657b9d4/2024%E5%B9%B4%E5%BA%A6-%E4%B8%8A%E6%B5%B7%E5%B8%82%E9%A3%8E%E5%8D%8E%E5%88%9D%E7%BA%A7%E4%B8%AD%E5%AD%A6-%E5%86%B3%E7%AE%97%E4%BF%A1%E6%81%AF%E5%85%AC%E5%BC%80.pdf#page=4"
+    },
+    {
+      "name": "上海市第一中学",
+      "aliases": [
+        "市一"
+      ],
+      "stages": [
+        "middle",
+        "high"
+      ],
+      "profile": "上海市第一中学为静安区属公办完全中学，办学覆盖初中和高中两个学段。",
+      "url": "https://www.jingan.gov.cn/main/0e57b08a-02f7-4a3a-ab52-eed7fc204003/a6576595-08e5-4e50-ad48-a38cb5e7e9b3/2024%E5%B9%B4%E5%BA%A6-%E4%B8%8A%E6%B5%B7%E5%B8%82%E7%AC%AC%E4%B8%80%E4%B8%AD%E5%AD%A6-%E5%86%B3%E7%AE%97%E4%BF%A1%E6%81%AF%E5%85%AC%E5%BC%80.pdf#page=4"
+    },
+    {
+      "name": "上海市大宁国际小学",
+      "aliases": [
+        "大宁国际小学"
+      ],
+      "stages": [
+        "primary"
+      ],
+      "profile": "上海市大宁国际小学由静安区教育局举办，办学范围是小学阶段义务教育。",
+      "url": "https://www.jingan.gov.cn/main/1e07dc72-394e-4951-ad65-d6aa168681f3/494f7e28-e1bf-40cf-a070-133e6df28cc0/%E4%B8%8A%E6%B5%B7%E5%B8%82%E5%A4%A7%E5%AE%81%E5%9B%BD%E9%99%85%E5%B0%8F%E5%AD%A6-2024%E5%B9%B4%E5%8D%95%E4%BD%8D%E9%A2%84%E7%AE%97%E5%85%AC%E5%BC%80.pdf#page=3"
+    },
+    {
+      "name": "上海市晋元高级中学",
+      "aliases": [
+        "晋元",
+        "晋元高中"
+      ],
+      "stages": [
+        "high"
+      ],
+      "profile": "上海市晋元高级中学创办于1904年，是上海首批实验性示范性高中之一。",
+      "url": "https://www.shmeea.edu.cn/page/03200/20060417/3334.html"
+    },
+    {
+      "name": "上海市新中高级中学",
+      "aliases": [
+        "新中",
+        "新中高中"
+      ],
+      "stages": [
+        "high"
+      ],
+      "profile": "上海市新中高级中学由静安区教育局管理，提供公办高中学历教育。",
+      "url": "https://www.jingan.gov.cn/main/0e57b08a-02f7-4a3a-ab52-eed7fc204003/b6c34ce4-91ad-4215-97de-62c39f200b64/2024%E5%B9%B4%E5%BA%A6-%E4%B8%8A%E6%B5%B7%E5%B8%82%E6%96%B0%E4%B8%AD%E9%AB%98%E7%BA%A7%E4%B8%AD%E5%AD%A6-%E5%86%B3%E7%AE%97%E4%BF%A1%E6%81%AF%E5%85%AC%E5%BC%80.pdf#page=4"
+    },
+    {
+      "name": "复旦大学附属中学",
+      "aliases": [
+        "复旦附中",
+        "复附"
+      ],
+      "stages": [
+        "high"
+      ],
+      "profile": "复旦大学附属中学创办于1950年，实行寄宿制，2005年获评上海首批实验性示范性高中。",
+      "url": "https://www.shmeea.edu.cn/page/03200/20050425/5599.html"
+    },
+    {
+      "name": "上海师范大学附属嘉定高级中学",
+      "aliases": [
+        "上师嘉高"
+      ],
+      "stages": [
+        "high"
+      ],
+      "profile": "上海师范大学附属嘉定高级中学是嘉定区实验性示范性高中，以教师教育为办学特色。",
+      "url": "https://jjc.shnu.edu.cn/8b/a3/c29201a756643/page.htm"
+    },
+    {
+      "name": "上海田家炳中学",
+      "aliases": [
+        "田家炳",
+        "田家炳中学"
+      ],
+      "stages": [
+        "middle",
+        "high"
+      ],
+      "profile": "上海田家炳中学创办于1997年，2006年转为民办，学校提供部分住宿名额。",
+      "url": "https://edu.sh.gov.cn/jyzt_zszz2019_4/20211011/0015-xw_99857.html"
+    },
+    {
+      "name": "上海市闸北第八中学",
+      "aliases": [
+        "闸北八中"
+      ],
+      "stages": [
+        "middle",
+        "high"
+      ],
+      "profile": "上海市闸北第八中学是静安区属公办中学，设初中和高中学段。",
+      "url": "https://www.jingan.gov.cn/main/1e07dc72-394e-4951-ad65-d6aa168681f3/782bcad1-e887-4486-bc43-0f32ad74408c/%E4%B8%8A%E6%B5%B7%E5%B8%82%E9%97%B8%E5%8C%97%E7%AC%AC%E5%85%AB%E4%B8%AD%E5%AD%A6-2024%E5%B9%B4%E5%8D%95%E4%BD%8D%E9%A2%84%E7%AE%97%E5%85%AC%E5%BC%80.pdf#page=3"
+    },
+    {
+      "name": "上海市育才中学",
+      "aliases": [
+        "育才"
+      ],
+      "stages": [
+        "high"
+      ],
+      "profile": "上海市育才中学由静安区教育局管理，承担公办高中教育。",
+      "url": "https://www.jingan.gov.cn/main/0e57b08a-02f7-4a3a-ab52-eed7fc204003/49e82a1e-ef1f-4d95-905e-8eef88d7018b/2024%E5%B9%B4%E5%BA%A6-%E4%B8%8A%E6%B5%B7%E5%B8%82%E8%82%B2%E6%89%8D%E4%B8%AD%E5%AD%A6-%E5%86%B3%E7%AE%97%E4%BF%A1%E6%81%AF%E5%85%AC%E5%BC%80.pdf#page=4"
+    },
+    {
+      "name": "上海市时代中学",
+      "aliases": [
+        "上海时代",
+        "时代中学"
+      ],
+      "stages": [
+        "middle"
+      ],
+      "profile": "上海市时代中学为静安区属公办学校，提供初中阶段义务教育。",
+      "url": "https://www.jingan.gov.cn/main/0e57b08a-02f7-4a3a-ab52-eed7fc204003/cc4b9151-aee6-4319-8137-4903ca3e5f0d/2024%E5%B9%B4%E5%BA%A6-%E4%B8%8A%E6%B5%B7%E5%B8%82%E6%97%B6%E4%BB%A3%E4%B8%AD%E5%AD%A6-%E5%86%B3%E7%AE%97%E4%BF%A1%E6%81%AF%E5%85%AC%E5%BC%80.pdf#page=4"
+    },
+    {
+      "name": "上海市市西初级中学",
+      "aliases": [
+        "市西",
+        "市西初中"
+      ],
+      "stages": [
+        "middle"
+      ],
+      "profile": "上海市市西初级中学由静安区教育局管理，承担公办初中义务教育。",
+      "url": "https://www.jingan.gov.cn/main/0e57b08a-02f7-4a3a-ab52-eed7fc204003/5bd8b171-ed9d-4705-addb-c58247406a55/2024%E5%B9%B4%E5%BA%A6-%E4%B8%8A%E6%B5%B7%E5%B8%82%E5%B8%82%E8%A5%BF%E5%88%9D%E7%BA%A7%E4%B8%AD%E5%AD%A6-%E5%86%B3%E7%AE%97%E4%BF%A1%E6%81%AF%E5%85%AC%E5%BC%80.pdf#page=4"
+    },
+    {
+      "name": "上海市大同中学",
+      "aliases": [
+        "大同"
+      ],
+      "stages": [
+        "high"
+      ],
+      "profile": "上海市大同中学为市实验性示范性高中，公布的招生类别包括国际课程班和体育、艺术特长方向。",
+      "url": "https://www.shmeea.edu.cn/download/20250527/9.pdf#page=1"
+    }
+  ],
+  "attendance": [
+    {
+      "name": "上海市宝山区乐之中学",
+      "content": "2024年督导评估记录了学生外出请假审批要求，学校需严格审核学生外出申请。",
+      "url": "https://xxgk.shbsq.gov.cn/article.html?infoid=042cfe9f-0159-49a6-a8ae-3bdff6a7d908"
+    },
+    {
+      "name": "上海大学附属中学",
+      "content": "2017年公开的学校体育管理规定要求学生因病或因事不能出操时向班主任请假并提交申请和证明，急诊可在三日内补办。仅限出操。",
+      "url": "https://wmzx.sdfz.shu.edu.cn/info/1056/1312.htm"
+    }
+  ]
+}

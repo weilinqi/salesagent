@@ -14,7 +14,7 @@ from app.models.user import User
 from app.services.llm import get_minimax_service
 from app.services.sales_participants import customer_name_from_columns, is_salesperson_column as _seller_column
 
-from app.services.school_context import extract_school
+from app.services.school_context import clean_school_hint, school_in_notes
 
 router = APIRouter(prefix="/follow-ups", tags=["回访与跟进"])
 
@@ -60,7 +60,7 @@ def _cell(columns: list[dict], cells: dict, labels: tuple[str, ...]) -> str:
 def _fallback(columns: list[dict], cells: dict, description: str) -> FollowUpProfile:
     parent = _cell(columns, cells, ("家长信息", "家长", "学生家长"))
     name = customer_name_from_columns(columns, cells)
-    school = _cell(columns, cells, ("学校", "客户学校", "就读学校", "所在学校", "学生学校", "孩子学校")) or extract_school(description)
+    school = clean_school_hint(_cell(columns, cells, ("学校", "客户学校", "就读学校", "所在学校", "学生学校", "孩子学校")))
     # Keep explicit customer names authoritative even during free-text editing.
     match = re.search(r"(?:^|[\n；;，,])\s*(?:客户名称|客户姓名|客户名|家长姓名)\s*[:：]\s*([^\n；;，,]+)", description)
     if not name and match:
@@ -74,9 +74,10 @@ def _fallback(columns: list[dict], cells: dict, description: str) -> FollowUpPro
     if not product and parent and grade and subject:
         product = f"{subject}课程（具体班型待确认）" if "学科" not in subject and "班" not in subject else "教育机构课程（具体科目和班型待确认）"
     history_values = [str(cells.get(column.get("key"), "")).strip() for column in columns
-        if any(word in str(column.get("label") or "") for word in ("沟通记录", "跟进记录", "客户需求", "痛点", "备注"))
+        if any(word in str(column.get("label") or "") for word in ("沟通记录", "沟通内容", "跟进记录", "客户需求", "痛点", "备注"))
         and not _seller_column(column)]
     history = "；".join(value for value in [*history_values, description.strip()] if value)
+    school = school or school_in_notes(history)
     progress = "；".join(value for value in (
         _cell(columns, cells, ("跟进进度", "当前进度", "跟进状态", "客户状态", "跟进标签", "状态", "阶段")),
         _cell(columns, cells, ("是否到店", "是否成交")),

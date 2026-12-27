@@ -7,6 +7,7 @@
  * - 手动刷新
  */
 import { useEffect, useState } from 'react'
+import { deliveryMessage, useTodayBriefs } from './DailyBriefPanel'
 import { Link, useNavigate } from 'react-router-dom'
 import api, {
   BriefSubscription, BriefSummary,
@@ -19,8 +20,10 @@ const BriefListPage = () => {
   const navigate = useNavigate()
   const [activeTab, setActiveTab] = useState<Tab>('today')
   const [briefs, setBriefs] = useState<BriefSummary[]>([])
-  const [todayByIndustry, setTodayByIndustry] = useState<Record<string, BriefSummary[]>>({})
-  const [todayDate, setTodayDate] = useState<string>('')
+  const { today, error: todayError, reloadToday } = useTodayBriefs()
+  const todayByIndustry = today?.industries || {}
+  const todayDate = today?.date || ''
+  const delivery = today && deliveryMessage(today)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -42,14 +45,11 @@ const BriefListPage = () => {
     setIsLoading(true)
     setError(null)
     try {
-      const [hist, today, subs] = await Promise.all([
+      const [hist, subs] = await Promise.all([
         api.listBriefs(),
-        api.getToday().catch(() => ({ date: '', industries: {} })),
-        api.getSubscriptions().catch(() => ({ subscriptions: [] })),
+        api.getSubscriptions(),
       ])
       setBriefs(hist)
-      setTodayByIndustry(today.industries || {})
-      setTodayDate(today.date || '')
       setSubsDraft(subs.subscriptions || [])
     } catch (e: any) {
       setError(e?.response?.data?.detail || e?.message || '加载简报失败')
@@ -83,6 +83,7 @@ const BriefListPage = () => {
     setIsRefreshing(true)
     try {
       await api.refreshBriefs()
+      reloadToday()
       await loadAll()
     } catch (e: any) {
       alert('刷新失败：' + (e?.response?.data?.detail || e?.message))
@@ -110,7 +111,8 @@ const BriefListPage = () => {
     try {
       const result = await api.updateSubscriptions({ subscriptions: subsDraft })
       setSubsDraft(result.subscriptions)
-      setSubsMsg('✅ 已保存。每日 8:30 后台会自动抓取最新新闻。')
+      setSubsMsg(result.subscriptions.length ? '已保存。当日错过的推送会在后台补发。' : '已取消所有订阅。')
+      reloadToday()
     } catch (e: any) {
       setSubsMsg('❌ 保存失败：' + (e?.response?.data?.detail || e?.message))
     } finally {
@@ -122,6 +124,7 @@ const BriefListPage = () => {
     if (!confirm('确定要删除这份简报吗？')) return
     try {
       await api.deleteBrief(id)
+      reloadToday()
       setBriefs((prev) => prev.filter((b) => b.id !== id))
     } catch (e: any) {
       alert(`删除失败：${e?.message || 'unknown'}`)
@@ -143,7 +146,7 @@ const BriefListPage = () => {
           <div>
             <h1 className="text-2xl font-bold text-gray-900">行业简报</h1>
             <p className="text-sm text-gray-500 mt-0.5">
-              每日真实新闻推送（Google News RSS + 36kr/虎嗅/IT之家）
+              北京时间 8:30 更新，错过后当天打开可补发
             </p>
           </div>
           <div className="flex gap-2">
@@ -188,7 +191,7 @@ const BriefListPage = () => {
 
         {/* Disclaimer — 真实新闻≠LLM幻觉 */}
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-700">
-          ⚠️ 简报内容来自 Google News RSS 等公共源，<b>由 AI 摘要</b>，请务必点开原文链接核实。每条新闻含 L1-L4 来源分级。
+          简报汇集公开新闻和教育部门公告。AI 摘要与沟通建议仅供参考，请打开原文核实政策和考试日期。
         </div>
 
         {isLoading && (
@@ -205,21 +208,30 @@ const BriefListPage = () => {
                 📅 今日简报（{todayDate}）
               </h2>
               <p className="text-xs text-gray-500">
-                按你订阅的行业聚合，每行业 1-N 份
+                每个订阅行业每天一份，重复刷新会更新已有内容。
+                {!!today?.unread_count && <button className="ml-2 text-primary" onClick={async () => {
+                  try {
+                    await api.markTodayRead()
+                    window.dispatchEvent(new Event('briefs-read'))
+                  } catch { setError('标记已读失败，请重试。') }
+                }}>{today.unread_count} 条未读通知 · 标为已读</button>}
               </p>
             </div>
 
-            {totalToday === 0 && (
+            {(todayError || delivery) && <div role="status" className="rounded-xl bg-blue-50 p-4 text-sm text-blue-900">
+              {todayError ? '暂时无法加载今日简报，请稍后重试。' : delivery}
+            </div>}
+            {today && !todayError && !delivery && totalToday === 0 && (
               <div className="bg-white rounded-xl shadow-sm p-10 text-center">
                 <p className="text-gray-600 mb-3">今日还没有简报</p>
                 <p className="text-sm text-gray-400 mb-4">
-                  在「我的订阅」里选几个行业，点「立即刷新」即可拉取。
+                  {today.subscribed ? '可点击「立即刷新」再次获取。' : '在「我的订阅」里选择行业并保存。'}
                 </p>
                 <button
                   onClick={() => setActiveTab('subs')}
                   className="px-4 py-2 bg-primary text-white rounded-lg"
                 >
-                  去订阅
+                  {today.subscribed ? '管理订阅' : '去订阅'}
                 </button>
               </div>
             )}
@@ -241,7 +253,7 @@ const BriefListPage = () => {
                       to={`/briefs/${b.id}`}
                       className="block p-3 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors"
                     >
-                      <div className="text-sm font-medium text-gray-900">{b.title}</div>
+                      <div className="text-sm font-medium text-gray-900">{b.headline || b.title}</div>
                       <div className="mt-1 text-xs text-gray-500">
                         {b.item_count} 条新闻 · {formatDate(b.created_at)}
                         {b.keywords && ` · 关键词: ${b.keywords}`}
@@ -301,7 +313,7 @@ const BriefListPage = () => {
               </h2>
               <p className="text-sm text-gray-500 mb-4">
                 勾选要订阅的行业，可选填关键词更精准。
-                后台每日 8:30 拉近 48 小时新闻；点「立即刷新」可手动拉。
+                按北京时间抓取近 48 小时的新闻。当天错过可补发，没有匹配内容时后台会重试。多个关键词用空格或逗号分开。
               </p>
 
               <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
@@ -333,7 +345,7 @@ const BriefListPage = () => {
                         type="text"
                         value={s.keywords}
                         onChange={(e) => setSubsKeywords(s.industry, e.target.value)}
-                        placeholder="比如：SaaS CRM 转型 数字化"
+                        placeholder={s.industry === '教育培训' ? '例如 宝山、中考、招生' : '例如 SaaS CRM 数字化'}
                         className="flex-1 px-3 py-1.5 text-sm border border-gray-300 rounded-lg"
                       />
                     </div>
