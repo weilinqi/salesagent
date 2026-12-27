@@ -3,8 +3,6 @@ import axios from 'axios'
 import practiceApi, { type PreparedTopic } from '../../../api/practice'
 import knowledgeApi, { type SearchResult, type WebSearchResult } from '../../../api/knowledge'
 import SalesSuggestions from './SalesSuggestions'
-import { MethodCard } from './MethodPractice'
-import type { Method } from '../../../api/methods'
 import PreparationPdf from './PreparationPdf'
 
 export type PreparationProfile = Record<'industry' | 'scale' | 'product' | 'target' | 'organization' | 'needs' | 'preferences' | 'goal' |
@@ -141,7 +139,7 @@ function localSpinTopics(profile: PreparationProfile): PreparedTopic[] {
 type ResearchSource = { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string }
 type PriceEvidence = { price: string; snippet: string; title: string; url: string; date?: string }
 type PriceComparison = { aspect: string; entries: { slot: string; brand: string; evidence: PriceEvidence[] }[]; market_reference: PriceEvidence[]; organized?: string[]; notice: string }
-type EducationSection = { title: string; scope: string; status: 'found' | 'empty' | 'failed' | 'pending'; source?: ResearchSource | null }
+type EducationSection = { title: string; scope: string; status: 'found' | 'empty' | 'failed' | 'pending'; source?: ResearchSource | null; synthesized?: boolean; references?: ResearchSource[] }
 export type Background = { education_scope?: string; education_sections?: EducationSection[]; digest_version?: number; roles?: Record<string, string>; insights?: { title: string; summary: string; caveat?: string; sources: ResearchSource[] }[]; search_key?: string; gaps?: string[]; basic_background?: string; organization: string; overview?: { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string } | null; sources: { title: string; summary: string; url: string; date?: string; publisher?: string; topic?: string }[]; notice: string; checked_at?: string; price_comparison?: PriceComparison }
 
 function sourceLabel(publisher = '') {
@@ -153,9 +151,9 @@ function sourceLabel(publisher = '') {
 export function EducationResults({ background }: { background: Background }) {
   const sections = background.education_sections || []
   if (!sections.length) return null
-  const matches = sections.filter(section => section.source)
+  const matches = sections.filter(section => section.source && (section.status === 'pending' || section.status === 'found'))
   const empty = sections.filter(section => section.status === 'empty')
-  const pending = sections.filter(section => section.status === 'pending')
+  const pending = sections.filter(section => section.status === 'pending' && !section.source)
   const failed = sections.filter(section => section.status === 'failed')
   return <section aria-label="学校与区域考情" className="mt-3 rounded-xl border border-blue-100 bg-white p-16">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -165,16 +163,17 @@ export function EducationResults({ background }: { background: Background }) {
       </span>
     </div>
     <p className="mt-2 text-sm text-slate-600">{background.education_scope}</p>
-    {matches.map(({ title, scope, source }) => source && <article key={title} className="mt-3 border-t border-slate-100 pt-3">
+    {matches.map(({ title, scope, status, source, synthesized, references = [] }) => source && <article key={title} className="mt-3 border-t border-slate-100 pt-3">
       <div className="flex flex-wrap items-center gap-2">
         <h5 className="text-sm font-semibold text-slate-900">{title}</h5>
         <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{scope}</span>
       </div>
-      <p className="mt-1 break-words text-sm leading-6 text-slate-700">{source.summary}</p>
-      <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs leading-5">
-        <a href={source.url} target="_blank" rel="noreferrer" className="break-all text-blue-700 underline underline-offset-2">{source.title === source.summary ? '查看原文' : source.title} ↗</a>
-        <span className="break-all text-slate-500">{sourceLabel(source.publisher)} · {source.publisher} · {source.date?.replace(/\s+\d{2}:\d{2}:\d{2}$/, '') || '日期未提供'}</span>
-      </div>
+      {status === 'found' && synthesized && <p className="mt-1 break-words text-sm leading-6 text-slate-700">{source.summary}</p>}
+      {status === 'pending' && <p className="mt-1 text-xs text-blue-700">正在核对资料并生成概括…</p>}
+      {[source, ...references].map(ref => <div key={ref.url} className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs leading-5">
+        <a href={ref.url} target="_blank" rel="noreferrer" className="break-all text-blue-700 underline underline-offset-2">{ref.title} ↗</a>
+        <span className="break-all text-slate-500">{[sourceLabel(ref.publisher), ref.publisher, ref.date?.replace(/\s+\d{2}:\d{2}:\d{2}$/, '')].filter(Boolean).join(' · ')}</span>
+      </div>)}
     </article>)}
     {empty.length > 0 && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">
       暂无可靠公开资料 · {empty.map(s => s.title).join('、')}
@@ -183,9 +182,9 @@ export function EducationResults({ background }: { background: Background }) {
       正在检索 · {pending.map(s => s.title).join('、')}
     </p>}
     {failed.length > 0 && <p role="status" className="mt-2 text-xs leading-5 text-amber-800">
-      检索未完成 · {failed.map(s => s.title).join('、')}
+      检索或概括未完成 · {failed.map(s => s.title).join('、')}
     </p>}
-    <p className="mt-2 text-xs leading-5 text-slate-500">以上为公开检索摘要，升学数据和政策请核对原文及适用年份。</p>
+    <p className="mt-2 text-xs leading-5 text-slate-500">各主题由大模型根据公开检索资料概括，升学数据和政策请核对原文及适用年份。</p>
   </section>
 }
 
@@ -321,10 +320,17 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const priceComparison = background?.price_comparison?.entries ? background.price_comparison : (trainingMode === 'price_objection' ? localPriceComparison(profile) : undefined)
 
   useEffect(() => () => { generation.current++; request.current?.abort() }, [])
+  const schoolMention = /学校|中学|小学|就读|读书|上学|附中|[一二三四五六七八九十]中/
+  const notes = [profile.needs, profile.extras]
+  if (isFollowUp && !profile.school.trim() && !profile.organization.trim()) {
+    notes.push(...[profile.current_progress, profile.history_summary, profile.follow_up_expectation]
+      .filter(note => schoolMention.test(note)))
+  }
+  const searchContext = notes.map(note => note.trim()).filter(Boolean).join(' ').slice(0, 3000)
   const publicQuery = JSON.stringify({
     public_only: true, organization: (profile.school || profile.organization).trim(), school: profile.school.trim(), product: profile.product.trim(),
     grade: profile.grade.trim(), subject: profile.subject.trim(), training_mode: trainingMode,
-    context: [profile.needs.trim(), profile.extras.trim()].filter(Boolean).join(' '),
+    context: searchContext,
     price_brand_a: profile.price_brand_a.trim(), price_brand_b: profile.price_brand_b.trim(),
     price_brand_c: profile.price_brand_c.trim(), price_comparison_aspect: profile.price_comparison_aspect.trim(),
   })
@@ -334,7 +340,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   const [retry, setRetry] = useState(0)
   const hasArea = /美兰湖|杨行|招商花园城|淞滨路|所在区域|上海市|浦东新区|(?:宝山|徐汇|黄浦|静安|长宁|普陀|虹口|杨浦|闵行|嘉定|金山|松江|青浦|奉贤|崇明)区|(?:罗店|月浦|淞南|大场|顾村|庙行|罗泾|高境)镇|吴淞街道/.test(profile.needs + ' ' + profile.extras)
   const canResearch = Boolean(
-    profile.grade.trim() || profile.subject.trim() || hasArea ||
+    profile.grade.trim() || profile.subject.trim() || hasArea || schoolMention.test(searchContext) ||
     profile.school.trim() || profile.organization.trim() || manualQuery === publicQuery ||
     (trainingMode === 'price_objection' && (profile.price_brand_a.trim() || profile.price_brand_b.trim()))
   )
@@ -349,7 +355,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     researchRequest.current = controller
     const timer = setTimeout(async () => {
       const payload = JSON.parse(publicQuery) as Record<string, string>
-      const deadline = Date.now() + 20000
+      const deadline = Date.now() + 38000
       let previewShown = false
       try {
         const { data: started } = await axios.post<{ job_id: string; progress: number; stage: string }>(
@@ -475,19 +481,6 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
   }
   const preparedForPractice = isFollowUp ? { ...preparedBase, goal: profile.follow_up_expectation } : preparedBase
   const topicKey = JSON.stringify([trainingMode, preparedForPractice])
-  const [method, setMethod] = useState<Method>()
-  useEffect(() => {
-    setMethod(undefined)
-    if (!profile.customer_name && !profile.product && !profile.needs && !profile.history_summary) return
-    const controller = new AbortController()
-    const timer = setTimeout(() => {
-      axios.post<Method>('/api/v1/practice/preparation/method', { profile: preparedForPractice, training_mode: trainingMode, background: {} },
-        { signal: controller.signal }).then(({ data }) => {
-          if (!controller.signal.aborted) setMethod(data)
-        }).catch(() => { /* 本地 SPIN 清单仍可用 */ })
-    }, 300)
-    return () => { clearTimeout(timer); controller.abort() }
-  }, [topicKey])
   const canPrepareTopics = (collected || isKnown(profile.product)) && isKnown(preparedForPractice.target)
   useEffect(() => {
     topicRequest.current?.abort()
@@ -571,7 +564,7 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
         {canResearch && !searching && <button type="button" onClick={() => setRetry(value => value + 1)}
           disabled={starting} className="text-sm text-primary hover:underline">重新检索</button>}
       </div>
-      <p className="my-2 text-xs text-gray-600">{canResearch ? '后台按 8 个方向检索，优先近三年资料。可直接对练，PDF 只收录生成时已有的结果。' : '填写学校、年级或学科即可自动检索。只知道地区时，可在场景描述中写明位置后整理资料。'}</p>
+      <p className="my-2 text-xs text-gray-600">{canResearch ? '大模型先核对学校全称，再检索学校背景、考试情况、学生考勤制度等 9 个方向。可直接对练，PDF 只收录已完成概括的考情。' : '填写学校、年级或学科即可自动检索。只知道地区时，可在场景描述中写明位置后整理资料。'}</p>
       {!canResearch && (profile.product || profile.grade || profile.subject) && <button type="button" className="mb-3 text-sm text-primary underline" onClick={() => setManualQuery(publicQuery)}>查找课程公开资料</button>}
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -667,7 +660,6 @@ export default function CustomerPreparation({ onStart, starting, initialProfile,
     </div>}
     </div>
 
-    {method && <MethodCard method={method} />}
     <PreparationPdf key={topicKey} prefetch={ready && !searching} profile={preparedForPractice} background={background} trainingMode={trainingMode} disabled={pdfDisabled} disabledReason={pdfDisabledReason} />
 
     <section aria-label="SPIN 提问清单" className="space-y-3 pt-2">

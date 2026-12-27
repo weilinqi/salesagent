@@ -18,6 +18,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import cm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from app.services.education_research import usable_summary
 from app.services.report_pdf import _register_chinese_font, _styles
 
 
@@ -214,7 +215,7 @@ def _select_relevant_sources(
         score = _source_relevance(best, keywords)
         summaries: list[str] = []
         for item in ranked:
-            summary = _compact_summary(item.get("summary"))
+            summary = _plain(item.get("summary")) if item.get("synthesized") else _compact_summary(item.get("summary"))
             if summary and not any(SequenceMatcher(None, summary, saved).ratio() >= 0.8 for saved in summaries):
                 summaries.append(summary)
         summary_text = "；".join(item.rstrip("。；") for item in summaries[:2])
@@ -281,6 +282,26 @@ def render_follow_up_archive_pdf(
     all_sources: list[dict[str, Any]] = []
     for item in material_contexts:
         background = item.get("background") or {}
+        if background.get("education_sections"):
+            # Use the same topic and model synthesis as the preparation PDF. Raw
+            # sources can include discarded snippets and provisional links.
+            for section in background["education_sections"]:
+                if not isinstance(section, dict) or section.get("status") != "found" or not section.get("synthesized"):
+                    continue
+                source = section.get("source")
+                if isinstance(source, dict) and usable_summary(source.get("summary")):
+                    refs = [source, *(section.get("references") or [])]
+                    publishers = dict.fromkeys(_source_reference(ref) for ref in refs if isinstance(ref, dict))
+                    all_sources.append(dict(source, synthesized=True, publisher="、".join(publishers),
+                                            title=f"{section.get('title')}｜{section.get('scope')}"))
+            for insight in background.get("insights") or []:
+                if (isinstance(insight, dict) and usable_summary(insight.get("summary"))
+                        and insight.get("title") not in ("待核实学校线索", "已找到的公开来源", "可直接查阅的公开资料")):
+                    refs = insight.get("sources") or []
+                    if refs and isinstance(refs[0], dict):
+                        all_sources.append(dict(refs[0], synthesized=True, title=insight.get("title"),
+                                                summary=insight["summary"]))
+            continue
         candidates = list(background.get("sources") or [])
         if isinstance(background.get("overview"), dict):
             candidates.insert(0, background["overview"])
@@ -356,14 +377,12 @@ def render_follow_up_archive_pdf(
         ]
 
     # Preparation snapshots may contain research and scripts, never evaluations.
-    story += [_heading(styles, "资料搜索与参考来源")]
     if relevant_sources:
+        story.append(_heading(styles, "资料搜索与参考来源"))
         for source in relevant_sources:
             merged = f"（合并 {source['merged_count']} 条相近资料）" if source["merged_count"] > 1 else ""
             reference = f"（来源：{source['reference']}）" if source["reference"] else ""
             story.append(_paragraph(styles, f"- {source['title']}{merged}：{source['summary'] or '已保存的相关检索来源。'}{reference}"))
-    else:
-        story.append(_paragraph(styles, "尚无已保存的相关检索结果。请先在对练准备页完成资料检索；未检索的信息不作为已核实资料展示。"))
     focus = customer_profile.get("needs") or customer.get("subject") or "之前沟通的需求"
     story += [
         _heading(styles, "回访气泡与话术建议"),

@@ -12,6 +12,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import api, { DashboardStats as DashboardStatsType, SessionListItem } from '../../api/practice'
+import DailyBriefPanel from '../Briefs/DailyBriefPanel'
 import { useGuide } from '../../contexts/GuideContext'
 
 const DashboardPage = () => {
@@ -117,6 +118,8 @@ const DashboardPage = () => {
 
       {/* Main Content */}
       <main className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+        <DailyBriefPanel />
+
         {/* Quick Stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="bg-white rounded-xl p-4 shadow-sm">

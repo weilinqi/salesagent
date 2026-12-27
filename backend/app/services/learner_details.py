@@ -34,6 +34,13 @@ NUMBERS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
 def confirmed_grade(*parts):
     stages, grades = set(), set()
     for part in parts:
+        part = re.sub(r'^[：:\s]+|(?:了|培优)$', '', part or '')
+        if re.fullmatch(r'\d{4}[/.-]\d{1,2}[/.-]\d{1,2}.*', part):
+            continue
+        part = re.sub(r'年[纪及]', '年级', part)
+        part = re.sub(r'^(?:开学|新)(?=[小初高一二三四五六七八九十1-9])', '', part)
+        part = re.sub(r'^小([一二三四五六1-6])$', r'小学\1年级', part)
+        part = re.sub(r'^([高初])([123])$', lambda m: m[1] + NUMBERS[int(m[2])-1], part)
         for token in re.split(r"[；;、/／,，]|或者|或", part or ""):
             token = token.strip()
             if not token or re.search(r"未知|不详|待确认|待补充|不清楚|可能|疑似|[?？]", token):

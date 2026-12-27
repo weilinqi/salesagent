@@ -51,63 +51,8 @@ scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
 
 
 async def _daily_brief_push():
-    """每日 8:30 UTC 跑一遍：所有活跃用户的订阅 → 抓真实新闻 → 推送通知。"""
-    from app.database import SessionLocal
-    from app.models import User, Notification, IndustryBrief
-    from app.services.real_brief import generate_real_brief
-    from datetime import datetime as _dt
-
-    db = SessionLocal()
-    try:
-        users = db.query(User).filter(User.brief_subscriptions.isnot(None)).all()
-        logger.info(f"[cron] daily brief push: {len(users)} users")
-        for u in users:
-            if not u.brief_subscriptions:
-                continue
-            created = 0
-            for sub in u.brief_subscriptions:
-                industry = sub.get("industry", "通用")
-                keywords = sub.get("keywords", "")
-                try:
-                    data = await generate_real_brief(
-                        industry=industry, keywords=keywords, max_news=8, hours=48,
-                    )
-                    if data.get("news_count", 0) == 0:
-                        continue
-                    brief = IndustryBrief(
-                        title=data["title"],
-                        industry=industry,
-                        keywords=keywords,
-                        summary=data.get("summary", ""),
-                        items=data.get("items", []),
-                        key_takeaways=data.get("key_takeaways", []),
-                        news_count=data.get("news_count", 0),
-                        brief_date=_dt.utcnow(),
-                        status="ready",
-                        generated_by=u.id,
-                    )
-                    db.add(brief)
-                    db.flush()
-                    created += 1
-                except Exception as e:
-                    logger.warning(f"[cron] {u.id}/{industry} failed: {e}")
-                    continue
-
-            if created > 0:
-                notif = Notification(
-                    user_id=u.id,
-                    type="brief_ready",
-                    title=f"📰 今日 {created} 份行业简报已生成",
-                    body=f"点击查看 {u.brief_subscriptions[0].get('industry', '')} 等行业今日动态",
-                    link="/briefs",
-                )
-                db.add(notif)
-                db.commit()
-                logger.info(f"[cron] user {u.id} ({u.email}) got {created} briefs")
-            else:
-                db.rollback()
-    finally:
-        db.close()
+    from app.services.brief_delivery import deliver_due
+    await deliver_due()
 
 
 @asynccontextmanager
@@ -119,7 +64,13 @@ async def lifespan(app: FastAPI):
     purge_debug_audio(debug_dir, settings.AUDIO_DEBUG_RETENTION_HOURS)
     if settings.ENABLE_SCHEDULER:
         scheduler.add_job(_daily_brief_push, trigger=CronTrigger(hour=8, minute=30, timezone="Asia/Shanghai"),
-                          id="daily_brief_push", replace_existing=True, max_instances=1)
+                          id="daily_brief_push", replace_existing=True, max_instances=1,
+                          misfire_grace_time=12 * 3600, coalesce=True)
+        # The first scan covers late startup. Later scans cover sleep and network outages.
+        scheduler.add_job(_daily_brief_push, trigger="interval", minutes=15,
+                          next_run_time=datetime.now(scheduler.timezone),
+                          id="brief_catch_up", replace_existing=True, max_instances=1,
+                          misfire_grace_time=None, coalesce=True)
         scheduler.add_job(lambda: purge_debug_audio(debug_dir, settings.AUDIO_DEBUG_RETENTION_HOURS),
                           trigger="interval", hours=1, id="audio_debug_cleanup", replace_existing=True)
         scheduler.start()

@@ -287,6 +287,7 @@ class BriefGenerateRequest(BaseModel):
 
 class BriefSummary(BaseModel):
     """Brief item in a list response"""
+    headline: str = ""
     id: str
     title: str
     industry: Optional[str] = None
@@ -319,4 +320,7 @@ class BriefSubscriptionsUpdate(BaseModel):
 class TodayBriefs(BaseModel):
     """今日简报按行业分组"""
     date: str
+    unread_count: int = 0
+    subscribed: int = 0
+    delivery: dict[str, str] = Field(default_factory=dict)
     industries: dict = Field(default_factory=dict)   # {industry: [BriefSummary]}

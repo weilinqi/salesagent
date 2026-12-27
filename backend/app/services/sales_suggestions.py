@@ -97,7 +97,7 @@ async def sales_suggestions(body):
         '检索概括不是已验证的产品承诺，不以第三方介绍为依据作保证。不同条目避免重复。',
         {'previous': previous, 'profile': body.profile.model_dump(),
          '考情摘要': [{'范围': s.scope, '方向': s.title, '摘要': s.source.summary[:180]}
-                  for s in body.background.education_sections if s.source and
+                  for s in body.background.education_sections if s.status == 'found' and s.synthesized and s.source and
                   s.title in ('学校考情', '区域考试情况', '学科教学特点', '历年考试试卷')],
          'background': [
             {'title': item.title, 'summary': item.summary, 'caveat': item.caveat}

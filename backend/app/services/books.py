@@ -99,6 +99,12 @@ def _context(profile):
     return text
 
 
+def should_pause_contact(profile: dict[str, Any]) -> bool:
+    """Suppress proactive scripts when the customer declines or is unavailable."""
+    text = _context(profile)
+    return bool(_STOP.search(text) or re.search("很忙|没时间", text))
+
+
 def book_title(book_id: str) -> str:
     return BOOKS.get(book_id, {}).get("title", "销售方法")
 

@@ -217,3 +217,16 @@ class Notification(Base):
     link = Column(String(500), nullable=True)             # 点击跳转 URL
     is_read = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BriefDelivery(Base):
+    """One retryable job per subscriber, Shanghai date and industry."""
+    __tablename__ = "brief_deliveries"
+
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    day = Column(String(10), primary_key=True)
+    industry = Column(String(80), primary_key=True)
+    keywords = Column(String(500), nullable=False, default="")
+    status = Column(String(16), nullable=False)
+    attempted_at = Column(DateTime, nullable=False)
+    brief_id = Column(String(36))

@@ -3,7 +3,7 @@ import re
 
 from app.services.sales_participants import CUSTOMER_NAME_HEADERS, is_salesperson_column, customer_name_from_columns
 from app.services.books import mask_personal
-from app.services.school_context import extract_school, is_school
+from app.services.school_context import clean_school_hint, school_in_notes, is_school
 from app.services.preparation import PreparationProfile
 from app.services.learner_details import confirmed_grade, fill_contact_details
 
@@ -80,6 +80,10 @@ def enrollment_details(columns, cells, uncertain=()):
             else:
                 extras.append(f"{label}（待核对）：{value}")
             continue
+        if field == "school":
+            value = clean_school_hint(value)
+            if not value:
+                continue
         if field == "product" and re.search(r"(暂无|尚无|没有|无|暂不).*(意向|报名|续班)", value):
             field = "enrollment_intent"
         if field:
@@ -105,10 +109,10 @@ def enrollment_details(columns, cells, uncertain=()):
                 profile["customer_name"] = student if student.endswith(("家长", "爸爸", "妈妈")) else student + suffix
     history = "；".join(values.get("history_summary", []))
     if not profile.get("school") and not any(_field(label) == "school" for label in pending_labels):
-        schools = {school for record in re.split(r"[；;。\n]", history) if (school := extract_school(record))}
-        if len(schools) == 1:
-            profile["school"] = schools.pop()
-        elif not schools and is_school(profile.get("organization", "")):
+        school = school_in_notes(history)
+        if school:
+            profile["school"] = school
+        elif is_school(profile.get("organization", "")):
             profile["school"] = profile["organization"]
     if profile.get("school"):
         profile.setdefault("organization", profile["school"])

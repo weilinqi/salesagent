@@ -106,6 +106,28 @@ class MaterialTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('海底捞国际控股有限公司', result['basic_background'])
         self.assertIn('不代表已核实', result['basic_background'])
 
+    def test_pdfs_keep_bubbles_without_opening_method(self):
+        from app.services.follow_up_archive_pdf import render_follow_up_archive_pdf
+        profile = dict(customer_name='王女士', student_name='小明', target='学生家长',
+                       current_progress='核对报名材料', history_summary='家长觉得价格贵', product='数学课')
+        with patch('app.services.books.preparation_outline', side_effect=AssertionError('unexpected outline')):
+            for mode in ('follow_up', 'full', 'price_objection', 'rejection'):
+                with self.subTest(mode=mode):
+                    body = MaterialRequest(training_mode=mode, profile=profile, background={})
+                    text = ''.join(page.extract_text() for page in PdfReader(io.BytesIO(render_material(body))).pages)
+                    self.assertIn('核对报名材料', text)
+                    for phrase in ('建议开场', '方法参考', '优先参考', '关键追问', '可能异议的参考回复',
+                                   '《优势谈判》', '想接着上次的沟通', '您主要比较的是总费用', '为什么这样说'):
+                        self.assertNotIn(phrase, text)
+                    if mode == 'follow_up':
+                        self.assertIn('承接上次沟通', text)
+            archive = render_follow_up_archive_pdf(
+                {'name': '王女士', 'profile': profile}, [], [{'bubbles': ['您想先核对哪份报名材料？']}])
+            text = ''.join(page.extract_text() for page in PdfReader(io.BytesIO(archive)).pages)
+            self.assertIn('回访气泡与话术建议', text)
+            self.assertIn('您想先核对哪份报名材料', text)
+            self.assertNotRegex(text, '建议开场|方法参考|关键追问|想接着上次的沟通|《优势谈判》')
+
     def test_parent_practice_card_on_first_page(self):
         body = MaterialRequest(profile={'product': '初二数学', 'target': '学生家长',
                                'needs': '几何证明没有思路', 'goal': '了解学习困难'}, background={})
